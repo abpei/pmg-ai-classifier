@@ -2,6 +2,8 @@
 # Exercises install, update, uninstall and status of install.sh inside the P0 sandbox.
 # The probe owns the container's real install paths, removes everything it installs and
 # refuses to run unless the repo is mounted at /workspace, so it cannot touch a PMG node.
+# Guard scenarios replace dpkg, apt-get, pgrep and the host spamassassin CLI with PATH shims,
+# so the PMG-host package guard and the host CLI preflight run without installing Proxmox packages.
 set -uo pipefail
 
 REPO_ROOT=${REPO_ROOT:-/workspace}
@@ -25,6 +27,18 @@ RESTART_STUB="$WORK_DIR/restart-stub.sh"
 RESTART_MARKER="$WORK_DIR/restart.marker"
 SHIM_DIR="$WORK_DIR/shim"
 REAL_PERL=''
+
+# Guard shims: each directory stands in for one host shape and records what the installer did.
+APT_LOG="$WORK_DIR/apt.log"
+CLI_LOG="$WORK_DIR/spamassassin.log"
+PMG_SHIM_DIR="$WORK_DIR/shim-pmg"
+PMG_SERVICE_SHIM_DIR="$WORK_DIR/shim-pmg-service"
+PMG_VERSIONLESS_SHIM_DIR="$WORK_DIR/shim-pmg-versionless"
+STOCK_SHIM_DIR="$WORK_DIR/shim-stock"
+NOCLI_DIR="$WORK_DIR/shim-nocli"
+REAL_DPKG=''
+REAL_PGREP=''
+REAL_SPAMASSASSIN=''
 
 # Synthetic key: obviously not a credential, used only to prove it is stored and not printed.
 TEST_KEY='probe-test-key-not-a-real-credential'
@@ -161,6 +175,51 @@ if [[ -d /run/systemd/system ]]; then
     exit 1
 fi
 
+# The guard scenarios delegate to these real binaries, so each one must exist before shimming.
+for tool in dpkg apt-get pgrep spamassassin; do
+    if ! command -v "$tool" >/dev/null 2>&1; then
+        printf 'FAIL installer guard probe requires %s in the P0 sandbox\n' "$tool"
+        exit 1
+    fi
+done
+
+# Renders the recorded apt transaction on one line for failure detail.
+apt_log_text() {
+    if [[ -s $APT_LOG ]]; then
+        tr '\n' ' ' <"$APT_LOG"
+    fi
+}
+
+# Asserts the recorded apt transaction names a package as a whole argument.
+assert_apt_has_package() {
+    local package=$1
+    if [[ -f $APT_LOG ]] && grep -Eq "(^|[[:space:]])${package}([[:space:]]|$)" "$APT_LOG"; then
+        pass "apt transaction includes $package"
+    else
+        fail "apt transaction includes $package" "log: $(apt_log_text)"
+    fi
+}
+
+# Asserts the recorded apt transaction never names a package as a whole argument.
+assert_apt_lacks_package() {
+    local package=$1
+    if [[ ! -e $APT_LOG ]] || ! grep -Eq "(^|[[:space:]])${package}([[:space:]]|$)" "$APT_LOG"; then
+        pass "apt transaction excludes $package"
+    else
+        fail "apt transaction excludes $package" "log: $(apt_log_text)"
+    fi
+}
+
+# Asserts the host CLI shim recorded one particular invocation.
+assert_cli_invoked() {
+    local needle=$1
+    if [[ -f $CLI_LOG ]] && grep -qF -- "$needle" "$CLI_LOG"; then
+        pass "host CLI invoked: $needle"
+    else
+        fail "host CLI invoked: $needle" "log: $(cat "$CLI_LOG" 2>/dev/null || true)"
+    fi
+}
+
 # Builds a release-shaped source tree: a clean-room stub entry plugin, the real
 # Config and Evidence modules, and the shipped rules, config template and logrotate files.
 mkdir -p "$SOURCE_DIR/lib/PMG/AIClassifier" "$SOURCE_DIR/etc/logrotate.d"
@@ -226,6 +285,147 @@ done
 exec "$REAL_PERL" "\$@"
 SHIM
 chmod 0755 "$SHIM_DIR/perl"
+
+# Writes a PATH shim that records its argv to a log and then runs the real binary; when the log
+# path is empty the shim is a plain pass-through with no recording.
+write_passthrough_shim() {
+    local path=$1 real=$2 label=$3 log=${4:-}
+    if [[ -n $log ]]; then
+        cat >"$path" <<SHIM
+#!/usr/bin/env bash
+# Probe shim: records the $label invocation and then runs the real binary.
+printf '%s\n' "$label \$*" >>'$log'
+exec '$real' "\$@"
+SHIM
+    else
+        cat >"$path" <<SHIM
+#!/usr/bin/env bash
+# Probe shim: passes straight through to the real binary.
+exec '$real' "\$@"
+SHIM
+    fi
+    chmod 0755 "$path"
+}
+
+# Writes an apt-get shim that records the whole transaction and installs nothing.
+write_apt_shim() {
+    local dir=$1
+    cat >"$dir/apt-get" <<SHIM
+#!/usr/bin/env bash
+# Probe shim: records the apt-get transaction without installing any package.
+printf 'apt-get %s\n' "\$*" >>'$APT_LOG'
+exit 0
+SHIM
+    chmod 0755 "$dir/apt-get"
+}
+
+# Writes a dpkg shim that reports proxmox-spamassassin present and Debian spamassassin absent, so
+# the PMG branch runs on a stock sandbox without any Proxmox package installed.
+write_pmg_dpkg_shim() {
+    local dir=$1
+    cat >"$dir/dpkg" <<SHIM
+#!/usr/bin/env bash
+# Probe shim: stands in for a PMG host package record.
+if [[ \${1:-} == -s && \${2:-} == proxmox-spamassassin ]]; then exit 0; fi
+if [[ \${1:-} == -s && \${2:-} == spamassassin ]]; then exit 1; fi
+exec '$REAL_DPKG' "\$@"
+SHIM
+    chmod 0755 "$dir/dpkg"
+}
+
+# Writes a dpkg shim controlled by PROBE_PMG_PACKAGE: it answers the Proxmox package query only
+# when the scenario opts in and otherwise defers to the real dpkg, so the same no-CLI PATH serves a
+# PMG host and a stock Debian host.
+write_nocli_dpkg_shim() {
+    local dir=$1
+    cat >"$dir/dpkg" <<SHIM
+#!/usr/bin/env bash
+# Probe shim: optionally reports a PMG package record, else defers to the real dpkg.
+if [[ \${1:-} == -s ]]; then
+    case \${2:-} in
+        proxmox-spamassassin) [[ \${PROBE_PMG_PACKAGE:-0} == 1 ]] && exit 0 ;;
+        spamassassin) exit 1 ;;
+    esac
+fi
+exec '$REAL_DPKG' "\$@"
+SHIM
+    chmod 0755 "$dir/dpkg"
+}
+
+# Writes a pgrep shim that reports a running pmg-smtp-filter and defers to the real pgrep otherwise.
+write_pgrep_shim() {
+    local dir=$1
+    cat >"$dir/pgrep" <<SHIM
+#!/usr/bin/env bash
+# Probe shim: reports a running pmg-smtp-filter without starting a service.
+if [[ "\$*" == '-x pmg-smtp-filter' ]]; then exit 0; fi
+exec '$REAL_PGREP' "\$@"
+SHIM
+    chmod 0755 "$dir/pgrep"
+}
+
+# Writes a host CLI shim that exits 0 but never prints a version token.
+write_versionless_cli_shim() {
+    local dir=$1
+    cat >"$dir/spamassassin" <<'SHIM'
+#!/usr/bin/env bash
+# Probe shim: a host CLI that runs but cannot report its version.
+printf 'spamassassin: version information unavailable\n'
+exit 0
+SHIM
+    chmod 0755 "$dir/spamassassin"
+}
+
+# Populates a PATH directory with symlinks to every executable except spamassassin, so the
+# installer cannot resolve a host CLI without hiding anything system-wide.
+build_nocli_path() {
+    local dir bin name
+    for dir in /usr/local/sbin /usr/local/bin /usr/sbin /usr/bin /sbin /bin; do
+        [[ -d $dir ]] || continue
+        for bin in "$dir"/*; do
+            [[ -f $bin && -x $bin ]] || continue
+            name=${bin##*/}
+            [[ $name == spamassassin ]] && continue
+            [[ -e $NOCLI_DIR/$name || -L $NOCLI_DIR/$name ]] && continue
+            ln -s -- "$bin" "$NOCLI_DIR/$name"
+        done
+    done
+}
+
+# Removes every installed artifact and shim log so a guard scenario starts from a clean host.
+reset_guard_state() {
+    rm -f -- "$CONFIG_FILE" "$RULES_FILE" "$PLUGIN_FILE" "$LOGROTATE_FILE" "$LOG_FILE" "$APT_LOG" "$CLI_LOG"
+    rm -rf -- "$CONFIG_DIR" "$STATE_DIR" /usr/share/perl5/PMG/AIClassifier
+}
+
+# Resolves the real binaries the guard shims delegate to before any shim directory joins PATH.
+REAL_DPKG=$(command -v dpkg)
+REAL_PGREP=$(command -v pgrep)
+REAL_SPAMASSASSIN=$(command -v spamassassin)
+
+# Builds one shim directory per host shape: PMG package record, running pmg-smtp-filter,
+# versionless CLI, stock Debian host, and a host with no CLI anywhere on PATH.
+mkdir -p "$PMG_SHIM_DIR" "$PMG_SERVICE_SHIM_DIR" "$PMG_VERSIONLESS_SHIM_DIR" "$STOCK_SHIM_DIR" "$NOCLI_DIR"
+
+write_pmg_dpkg_shim "$PMG_SHIM_DIR"
+write_apt_shim "$PMG_SHIM_DIR"
+write_passthrough_shim "$PMG_SHIM_DIR/spamassassin" "$REAL_SPAMASSASSIN" 'spamassassin' "$CLI_LOG"
+
+write_passthrough_shim "$PMG_SERVICE_SHIM_DIR/dpkg" "$REAL_DPKG" 'dpkg'
+write_pgrep_shim "$PMG_SERVICE_SHIM_DIR"
+write_apt_shim "$PMG_SERVICE_SHIM_DIR"
+write_passthrough_shim "$PMG_SERVICE_SHIM_DIR/spamassassin" "$REAL_SPAMASSASSIN" 'spamassassin' "$CLI_LOG"
+
+write_pmg_dpkg_shim "$PMG_VERSIONLESS_SHIM_DIR"
+write_apt_shim "$PMG_VERSIONLESS_SHIM_DIR"
+write_versionless_cli_shim "$PMG_VERSIONLESS_SHIM_DIR"
+
+write_apt_shim "$STOCK_SHIM_DIR"
+
+build_nocli_path
+rm -f -- "$NOCLI_DIR/dpkg" "$NOCLI_DIR/apt-get"
+write_nocli_dpkg_shim "$NOCLI_DIR"
+write_apt_shim "$NOCLI_DIR"
 
 # Starts from a clean container state; leftovers from earlier runs must not mask failures.
 rm -f -- "$CONFIG_FILE" "$RULES_FILE" "$PLUGIN_FILE" "$LOGROTATE_FILE" "$LOG_FILE"
@@ -473,6 +673,97 @@ invoke bash "$INSTALLER" status
 if ((RC == 0)); then pass 'status green after stdin install'; else fail 'status green after stdin install' "rc=$RC output=$OUTPUT"; fi
 invoke bash "$INSTALLER" uninstall
 if ((RC == 0)); then pass 'final uninstall exits 0'; else fail 'final uninstall exits 0' "rc=$RC"; fi
+
+printf '== installer probe: G1 PMG package record keeps Debian spamassassin out of apt and lints with the host CLI ==\n'
+reset_guard_state
+invoke env PATH="$PMG_SHIM_DIR:$PATH" bash "$INSTALLER" install --source-root "$SOURCE_DIR" --api-key-file "$KEY_FILE" --restart-cmd "$RESTART_STUB"
+if ((RC == 0)); then pass 'PMG host install exits 0'; else fail 'PMG host install exits 0' "rc=$RC output=$OUTPUT"; fi
+assert_output_contains 'Proxmox Mail Gateway detected'
+assert_output_contains 'package proxmox-spamassassin is recorded by dpkg'
+assert_output_contains 'not installing the Debian'
+assert_output_contains "host SpamAssassin CLI: $PMG_SHIM_DIR/spamassassin"
+assert_output_contains "linting with host CLI: $PMG_SHIM_DIR/spamassassin"
+assert_apt_has_package 'libio-socket-ssl-perl'
+assert_apt_lacks_package 'spamassassin'
+assert_cli_invoked 'spamassassin -V'
+assert_cli_invoked 'spamassassin --lint --siteconfigpath='
+assert_file "$RULES_FILE"
+assert_file "$PLUGIN_FILE"
+assert_file "$CONFIG_FILE"
+invoke bash "$INSTALLER" uninstall
+if ((RC == 0)); then pass 'PMG host uninstall exits 0'; else fail 'PMG host uninstall exits 0' "rc=$RC output=$OUTPUT"; fi
+
+printf '== installer probe: G2 PMG detection through a running pmg-smtp-filter ==\n'
+reset_guard_state
+invoke env PATH="$PMG_SERVICE_SHIM_DIR:$PATH" bash "$INSTALLER" install --source-root "$SOURCE_DIR" --api-key-file "$KEY_FILE" --restart-cmd "$RESTART_STUB"
+if ((RC == 0)); then pass 'running pmg-smtp-filter install exits 0'; else fail 'running pmg-smtp-filter install exits 0' "rc=$RC output=$OUTPUT"; fi
+assert_output_contains 'Proxmox Mail Gateway detected'
+assert_output_contains 'service pmg-smtp-filter is running'
+assert_output_contains 'conflicts with proxmox-spamassassin on /usr/bin/spamassassin'
+assert_output_contains 'apt-get purge spamassassin'
+assert_apt_lacks_package 'spamassassin'
+assert_apt_has_package 'libwww-perl'
+assert_file "$RULES_FILE"
+assert_file "$PLUGIN_FILE"
+invoke bash "$INSTALLER" uninstall
+if ((RC == 0)); then pass 'running pmg-smtp-filter uninstall exits 0'; else fail 'running pmg-smtp-filter uninstall exits 0' "rc=$RC output=$OUTPUT"; fi
+
+printf '== installer probe: G3 PMG host with no SpamAssassin CLI fails before apt and file writes ==\n'
+reset_guard_state
+invoke env PATH="$NOCLI_DIR" PROBE_PMG_PACKAGE=1 bash "$INSTALLER" install --source-root "$SOURCE_DIR" --api-key-file "$KEY_FILE" --restart-cmd "$RESTART_STUB"
+if ((RC == 1)); then pass 'PMG host without a CLI exits 1'; else fail 'PMG host without a CLI exits 1' "rc=$RC output=$OUTPUT"; fi
+assert_output_contains "SpamAssassin CLI missing: no 'spamassassin' command was found on PATH"
+assert_output_contains 'fix: dpkg --configure -a; apt-get install --reinstall proxmox-spamassassin'
+assert_output_contains "the Debian 'spamassassin' package ships the same path and is never installed on a PMG host"
+assert_output_contains 'error: installer stopped before installing packages or modifying files'
+assert_output_lacks 'apt-get install -y spamassassin'
+assert_absent "$APT_LOG"
+assert_absent "$RULES_FILE"
+assert_absent "$PLUGIN_FILE"
+assert_absent "$CONFIG_FILE"
+assert_absent "$STATE_DIR"
+
+printf '== installer probe: G4 non-PMG host with --skip-deps and no CLI fails before apt and file writes ==\n'
+reset_guard_state
+invoke env PATH="$NOCLI_DIR" bash "$INSTALLER" install --skip-deps --source-root "$SOURCE_DIR" --api-key-file "$KEY_FILE" --restart-cmd "$RESTART_STUB"
+if ((RC == 1)); then pass 'non-PMG host without a CLI exits 1'; else fail 'non-PMG host without a CLI exits 1' "rc=$RC output=$OUTPUT"; fi
+assert_output_contains 'no Proxmox Mail Gateway detected'
+assert_output_contains "SpamAssassin CLI missing: no 'spamassassin' command was found on PATH"
+assert_output_contains "fix: install the Debian 'spamassassin' package and confirm 'spamassassin -V' reports a version"
+assert_output_contains 'error: installer stopped before installing packages or modifying files'
+assert_absent "$APT_LOG"
+assert_absent "$RULES_FILE"
+assert_absent "$PLUGIN_FILE"
+assert_absent "$CONFIG_FILE"
+assert_absent "$STATE_DIR"
+
+printf '== installer probe: G5 host CLI that cannot report a version is refused before apt ==\n'
+reset_guard_state
+invoke env PATH="$PMG_VERSIONLESS_SHIM_DIR:$PATH" bash "$INSTALLER" install --source-root "$SOURCE_DIR" --api-key-file "$KEY_FILE" --restart-cmd "$RESTART_STUB"
+if ((RC == 1)); then pass 'versionless host CLI exits 1'; else fail 'versionless host CLI exits 1' "rc=$RC output=$OUTPUT"; fi
+assert_output_contains "SpamAssassin CLI unusable: $PMG_VERSIONLESS_SHIM_DIR/spamassassin does not report a version (spamassassin -V)"
+assert_output_contains 'fix: dpkg --configure -a; apt-get install --reinstall proxmox-spamassassin'
+assert_output_contains 'error: installer stopped before installing packages or modifying files'
+assert_absent "$APT_LOG"
+assert_absent "$RULES_FILE"
+assert_absent "$PLUGIN_FILE"
+assert_absent "$CONFIG_FILE"
+assert_absent "$STATE_DIR"
+
+printf '== installer probe: G6 stock Debian host keeps installing the Debian spamassassin package ==\n'
+reset_guard_state
+invoke env PATH="$STOCK_SHIM_DIR:$PATH" bash "$INSTALLER" install --source-root "$SOURCE_DIR" --api-key-file "$KEY_FILE" --restart-cmd "$RESTART_STUB"
+if ((RC == 0)); then pass 'stock Debian host install exits 0'; else fail 'stock Debian host install exits 0' "rc=$RC output=$OUTPUT"; fi
+assert_output_contains 'no Proxmox Mail Gateway detected'
+assert_apt_has_package 'spamassassin'
+assert_apt_has_package 'libio-socket-ssl-perl'
+assert_apt_lacks_package 'proxmox-spamassassin'
+assert_output_contains 'spamassassin --lint passed'
+assert_file "$RULES_FILE"
+assert_file "$PLUGIN_FILE"
+assert_file "$CONFIG_FILE"
+invoke bash "$INSTALLER" uninstall
+if ((RC == 0)); then pass 'stock Debian host uninstall exits 0'; else fail 'stock Debian host uninstall exits 0' "rc=$RC output=$OUTPUT"; fi
 
 printf '== installer probe summary: %d passed, %d failed ==\n' "$PASS_COUNT" "$FAIL_COUNT"
 if ((FAIL_COUNT > 0)); then

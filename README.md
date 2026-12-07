@@ -14,7 +14,8 @@ approval.
 
 - Repository: <https://github.com/abpei/pmg-ai-classifier>
 - License: MIT
-- Runtime: one Proxmox Mail Gateway node, installed per node
+- Runtime: one Proxmox Mail Gateway node or generic Debian host, installed per
+  node
 
 ## Contents
 
@@ -139,11 +140,21 @@ test so a future pattern change is a deliberate decision.
 
 ## Requirements
 
-- A Proxmox Mail Gateway node (Debian based) with SpamAssassin, and root
-  access.
-- Debian packages: `spamassassin`, `libwww-perl`,
-  `liblwp-protocol-https-perl`, `libio-socket-ssl-perl`, `libjson-pp-perl`,
-  `logrotate`. The installer
+- A Proxmox Mail Gateway node (Debian based) or a generic Debian host, with
+  root access.
+- A working SpamAssassin CLI on `PATH` whose `spamassassin -V` reports a
+  version. On a PMG node `proxmox-spamassassin` already provides it and the
+  installer never installs the Debian `spamassassin` package, because both own
+  `/usr/bin/spamassassin`; lint runs the host binary. On a generic Debian host
+  the Debian `spamassassin` package is part of the installed package set and
+  the CLI is re-checked after installation. A missing or unusable CLI stops
+  the installer before files are modified. On a PMG node it is never repaired
+  by installing the conflicting Debian package; on a generic Debian host the
+  conditional Debian package is the only automatic supply, and a CLI that is
+  still missing or unusable after it stops the run before files are modified.
+- Debian packages: `libwww-perl`, `liblwp-protocol-https-perl`,
+  `libio-socket-ssl-perl`, `libjson-pp-perl`, `logrotate`, plus the Debian
+  `spamassassin` package only on a generic Debian host. The installer
   installs them with `apt-get` unless `--skip-deps` is given, then verifies
   that `LWP::UserAgent`, `LWP::Protocol::https`, `IO::Socket::SSL`, `JSON::PP`
   and `Time::HiRes` actually load. The HTTPS driver and TLS backend are part of
@@ -184,26 +195,36 @@ echoed, and appears in no log line.
 
 What `install` does, in order:
 
-1. Installs the Debian packages (unless `--skip-deps`), then runs the Perl
-   module gate.
-2. Creates `/etc/pmg-ai-classifier`, the state directory and the log file.
-3. Writes `/etc/pmg-ai-classifier/config.json` from the shipped template with
+1. Classifies the host and runs the host CLI preflight before installing
+   anything: `spamassassin -V` must report a version. A PMG node must already
+   have a working CLI; a generic Debian host without one may continue only
+   because the next step installs the Debian `spamassassin` package.
+2. Installs the Debian packages (unless `--skip-deps`): the base set plus
+   `spamassassin` only on a generic Debian host, then re-checks the CLI and
+   runs the Perl module gate.
+3. Creates `/etc/pmg-ai-classifier`, the state directory and the log file.
+4. Writes `/etc/pmg-ai-classifier/config.json` from the shipped template with
    the API key, only when no valid config exists. An existing config is kept
    unchanged.
-4. Installs the plugin modules under `/usr/share/perl5/PMG/` and the rules
+5. Installs the plugin modules under `/usr/share/perl5/PMG/` and the rules
    file at `/etc/mail/spamassassin/10-pmg-ai-classifier.cf`.
-5. Runs the ownership gate: config `root:pmg-smtp-filter` mode 0640, log
+6. Runs the ownership gate: config `root:pmg-smtp-filter` mode 0640, log
    `root:pmg-smtp-filter` mode 0660, state directory
    `root:pmg-smtp-filter` mode 0750, then proves a real read, a real append
    and traversal as `pmg-smtp-filter`. The rules file and every plugin module
    must also be `root:root` 0644. A failure aborts loudly with the exact fix
    command.
-6. Runs `spamassassin --lint --siteconfigpath=/etc/mail/spamassassin`. A
-   failure rolls the payload back and leaves the service untouched.
-7. Restarts `pmg-smtp-filter` (or the command given with `--restart-cmd`).
+7. Resolves the host SpamAssassin CLI and runs
+   `<host CLI> --lint --siteconfigpath=/etc/mail/spamassassin`, naming the
+   resolved path and version. A lint failure, or a CLI that is missing or
+   cannot report a version, rolls the payload back and leaves the service
+   untouched.
+8. Restarts `pmg-smtp-filter` (or the command given with `--restart-cmd`).
 
 `update` replaces only the payload, keeps the existing config and API key,
-runs the same ownership and lint gates, and rolls back on a lint failure.
+re-checks the host CLI before replacing any file, runs the same ownership and
+lint gates, and rolls back on a lint failure. It installs no packages, so a
+missing CLI is a hard stop rather than something the update repairs.
 `uninstall` removes the plugin, rules and logrotate files, keeps the config
 (the key) and the log, and restarts the service. It is safe to run repeatedly.
 

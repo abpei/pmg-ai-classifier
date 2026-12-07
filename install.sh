@@ -25,12 +25,33 @@ RUNTIME_USER='pmg-smtp-filter'
 RUNTIME_GROUP='pmg-smtp-filter'
 SERVICE_UNIT='pmg-smtp-filter'
 
+# SpamAssassin packaging. On a Proxmox Mail Gateway node the proxmox-spamassassin package provides
+# /usr/bin/spamassassin and pmg-smtp-filter is the consumer that runs it. The Debian spamassassin
+# package ships that same path, so installing it there makes dpkg refuse the transaction and can
+# leave both packages half-configured with no CLI at all. The host is therefore classified before
+# any package is installed, and PMG's own SpamAssassin is never replaced here.
+PMG_SPAMASSASSIN_PACKAGE='proxmox-spamassassin'
+DEBIAN_SPAMASSASSIN_PACKAGE='spamassassin'
+# Set to 1 by detect_pmg_host when the host is a PMG node; PMG_HOST_REASON names the evidence.
+PMG_HOST=0
+PMG_HOST_REASON=''
+# Resolved host CLI and the version line it reports; filled in by spamassassin_cli_resolve.
+SPAMASSASSIN_CLI=''
+SPAMASSASSIN_CLI_VERSION=''
+
 # Debian package set recorded from the P0 sandbox. Time::HiRes ships with perl, so
 # libtime-hires-perl is deliberately absent; modules are verified after installation.
 # liblwp-protocol-https-perl and libio-socket-ssl-perl are explicit because --no-install-recommends
 # can otherwise omit the HTTPS driver and its TLS backend, leaving every production call failing open.
-# PACKAGES, the module gate, the fix hint and docs/install.md must name this same set.
-PACKAGES=(spamassassin libwww-perl liblwp-protocol-https-perl libio-socket-ssl-perl libjson-pp-perl logrotate)
+# Debian 'spamassassin' is deliberately not here: it is the conditional package in
+# CONDITIONAL_PACKAGES, added only on a non-PMG Debian host. A PMG node already has its own
+# SpamAssassin owning /usr/bin/spamassassin, and lint must run that binary, not a second one.
+# PACKAGES, CONDITIONAL_PACKAGES, the module gate hint, the CLI fix hints and docs/install.md must
+# name the same set.
+PACKAGES=(libwww-perl liblwp-protocol-https-perl libio-socket-ssl-perl libjson-pp-perl logrotate)
+
+# Packages installed only when no Proxmox Mail Gateway owns the SpamAssassin CLI.
+CONDITIONAL_PACKAGES=("$DEBIAN_SPAMASSASSIN_PACKAGE")
 
 # Release distribution (P2b). The release workflow publishes a zip of the tagged
 # tree plus sha256sums.txt; both are fetched without any GitHub token.
@@ -342,19 +363,126 @@ collect_plugin_sources() {
 }
 
 # ---------------------------------------------------------------------------
+# Host SpamAssassin detection and CLI preflight
+#
+# The installer never puts the Debian spamassassin package on a PMG node: on PMG the
+# proxmox-spamassassin package already owns /usr/bin/spamassassin, and a second package for the
+# same path either breaks the dpkg transaction or leaves lint running the wrong 4.0.x binary.
+# Detection and the CLI gate therefore run before any package is installed and before any file is
+# modified, and a missing CLI is a loud stop rather than something to repair with a conflicting
+# package. Everything here is read-only apart from setting the detection globals.
+# ---------------------------------------------------------------------------
+
+# Classifies the host as a PMG node from the proxmox-spamassassin package record or a running
+# pmg-smtp-filter consumer, recording the evidence in PMG_HOST_REASON. Always returns 0.
+detect_pmg_host() {
+    PMG_HOST=0
+    PMG_HOST_REASON=''
+    if command -v dpkg >/dev/null 2>&1 && dpkg -s "$PMG_SPAMASSASSIN_PACKAGE" >/dev/null 2>&1; then
+        PMG_HOST=1
+        PMG_HOST_REASON="package $PMG_SPAMASSASSIN_PACKAGE is recorded by dpkg"
+        return 0
+    fi
+    if command -v pgrep >/dev/null 2>&1 && pgrep -x "$SERVICE_UNIT" >/dev/null 2>&1; then
+        PMG_HOST=1
+        PMG_HOST_REASON="service $SERVICE_UNIT is running"
+        return 0
+    fi
+    if command -v systemctl >/dev/null 2>&1 && systemctl is-active --quiet "$SERVICE_UNIT" >/dev/null 2>&1; then
+        PMG_HOST=1
+        PMG_HOST_REASON="service $SERVICE_UNIT is active"
+        return 0
+    fi
+    return 0
+}
+
+# Resolves the host SpamAssassin CLI and proves it reports a version; installs nothing. The
+# resolved path is what the lint gate runs, so on PMG lint uses the proxmox-spamassassin binary.
+spamassassin_cli_resolve() {
+    local cli version_output
+    SPAMASSASSIN_CLI=''
+    SPAMASSASSIN_CLI_VERSION=''
+    cli=$(command -v spamassassin 2>/dev/null || true)
+    [[ -n $cli ]] || return 1
+    SPAMASSASSIN_CLI=$cli
+    version_output=$("$cli" -V 2>&1 || true)
+    grep -Eq '[0-9]+\.[0-9]+' <<<"$version_output" || return 1
+    SPAMASSASSIN_CLI_VERSION=${version_output%%$'\n'*}
+    return 0
+}
+
+# Prints the actionable fix for a missing or unusable SpamAssassin CLI. $1 is 1 when this run is
+# about to install packages, which lets a non-PMG host be told the package route; a PMG host is
+# always pointed at its own package and never at the conflicting Debian one.
+spamassassin_cli_fix_hint() {
+    local allow_package_install=$1
+    if ((PMG_HOST)); then
+        error "  this host runs Proxmox Mail Gateway ($PMG_HOST_REASON), where $PMG_SPAMASSASSIN_PACKAGE owns /usr/bin/spamassassin"
+        error "  fix: dpkg --configure -a; apt-get install --reinstall $PMG_SPAMASSASSIN_PACKAGE"
+        error "  the Debian '$DEBIAN_SPAMASSASSIN_PACKAGE' package ships the same path and is never installed on a PMG host"
+        return 0
+    fi
+    if ((allow_package_install)); then
+        error "  fix: apt-get install -y $DEBIAN_SPAMASSASSIN_PACKAGE, or re-run without --skip-deps so the installer installs it"
+        return 0
+    fi
+    error "  fix: install the Debian '$DEBIAN_SPAMASSASSIN_PACKAGE' package and confirm 'spamassassin -V' reports a version"
+    return 0
+}
+
+# Enforces the host CLI preflight. $1 is the stage: "preinstall" runs before any package is
+# installed, "postdeps" runs after package installation but still before any file is modified, and
+# "update" runs for update, which installs no packages. A PMG host must already provide a working
+# CLI at any stage; a non-PMG host may rely on the conditional Debian package only when this run
+# actually installs it.
+spamassassin_cli_gate() {
+    local stage=$1
+    if ((DRY_RUN)); then
+        say '[dry-run] verify the host SpamAssassin CLI reports a version (spamassassin -V)'
+        return 0
+    fi
+    if spamassassin_cli_resolve; then
+        ok "host SpamAssassin CLI: $SPAMASSASSIN_CLI ($SPAMASSASSIN_CLI_VERSION)"
+        return 0
+    fi
+
+    if [[ $stage == preinstall && $PMG_HOST -eq 0 && $SKIP_DEPS -eq 0 ]]; then
+        info "no host SpamAssassin CLI yet: the Debian '$DEBIAN_SPAMASSASSIN_PACKAGE' package supplies it on this non-PMG Debian host"
+        return 0
+    fi
+
+    if [[ -n $SPAMASSASSIN_CLI ]]; then
+        error "SpamAssassin CLI unusable: $SPAMASSASSIN_CLI does not report a version (spamassassin -V)"
+    elif [[ $stage == postdeps && $SKIP_DEPS -eq 0 ]]; then
+        error "SpamAssassin CLI missing: still no 'spamassassin' command on PATH after installing the Debian packages"
+    else
+        error "SpamAssassin CLI missing: no 'spamassassin' command was found on PATH"
+    fi
+    spamassassin_cli_fix_hint "$((SKIP_DEPS == 0))"
+    die "installer stopped before installing packages or modifying files (host SpamAssassin CLI gate)"
+}
+
+# ---------------------------------------------------------------------------
 # Installation steps
 # ---------------------------------------------------------------------------
 
-# Installs the Debian package dependencies recorded by the P0 sandbox, plus unzip
-# when a release archive will be fetched, and proves the modules the plugin needs.
+# Installs the Debian package dependencies recorded by the P0 sandbox, plus unzip when a release
+# archive will be fetched, plus the Debian spamassassin package only on a non-PMG host. Requires
+# detect_pmg_host to have run, so a PMG node is never offered a second /usr/bin/spamassassin.
 install_deps() {
     local -a packages=("${PACKAGES[@]}")
+    if ((PMG_HOST == 0)); then
+        packages+=("${CONDITIONAL_PACKAGES[@]}")
+    fi
     if ((FROM_RELEASE)); then
         packages+=("${RELEASE_PACKAGES[@]}")
     fi
     if ((SKIP_DEPS)); then
         info "skipping package installation (--skip-deps); Perl modules are still verified"
         return 0
+    fi
+    if ((PMG_HOST)); then
+        info "PMG host: keeping $PMG_SPAMASSASSIN_PACKAGE and not installing the Debian '$DEBIAN_SPAMASSASSIN_PACKAGE' package"
     fi
     require_command apt-get "Debian package manager"
     info "installing Debian packages: ${packages[*]}"
@@ -721,16 +849,23 @@ lint_output_fatal() {
     grep -Eqi "failed to (create|parse)[^[:cntrl:]]*plugin|can't locate [^[:cntrl:]]*\.pm" <<<"$output"
 }
 
-# Runs the SpamAssassin lint gate and returns non-zero with its output on failure.
+# Runs the SpamAssassin lint gate with the host CLI and returns non-zero with its output on
+# failure. The CLI must exist and report a version at gate time, so lint never silently validates
+# the plugin against a different SpamAssassin than the one pmg-smtp-filter runs.
 lint_gate() {
     local output rc
     if ((DRY_RUN)); then
         say "[dry-run] spamassassin --lint --siteconfigpath=$RULES_DIR"
         return 0
     fi
-    require_command spamassassin "SpamAssassin CLI"
+    if ! spamassassin_cli_resolve; then
+        error "SpamAssassin CLI missing or unusable at lint time: no working 'spamassassin' command reports a version"
+        spamassassin_cli_fix_hint 0
+        return 1
+    fi
+    info "linting with host CLI: $SPAMASSASSIN_CLI ($SPAMASSASSIN_CLI_VERSION)"
     set +e
-    output=$(spamassassin --lint --siteconfigpath="$RULES_DIR" 2>&1)
+    output=$("$SPAMASSASSIN_CLI" --lint --siteconfigpath="$RULES_DIR" 2>&1)
     rc=$?
     set -e
     if ((rc != 0)) || lint_output_fatal "$output"; then
@@ -1045,10 +1180,24 @@ prepare_sources() {
 # Commands
 # ---------------------------------------------------------------------------
 
-# Implements "install": dependencies, payload, ownership gate, lint gate and restart.
+# Implements "install": host CLI preflight, dependencies, payload, ownership gate, lint gate and
+# restart. PMG detection runs first so the Debian spamassassin package is never installed on a PMG
+# host and the lint gate uses the host's own CLI.
 cmd_install() {
     require_root
+    detect_pmg_host
+    if ((PMG_HOST)); then
+        info "Proxmox Mail Gateway detected ($PMG_HOST_REASON): using the host SpamAssassin CLI, not installing Debian '$DEBIAN_SPAMASSASSIN_PACKAGE'"
+        if command -v dpkg >/dev/null 2>&1 && dpkg -s "$DEBIAN_SPAMASSASSIN_PACKAGE" >/dev/null 2>&1; then
+            warn "the Debian '$DEBIAN_SPAMASSASSIN_PACKAGE' package is also recorded on this PMG host and conflicts with $PMG_SPAMASSASSIN_PACKAGE on /usr/bin/spamassassin"
+            warn "  fix: apt-get purge $DEBIAN_SPAMASSASSIN_PACKAGE && apt-get install --reinstall $PMG_SPAMASSASSIN_PACKAGE"
+        fi
+    else
+        info "no Proxmox Mail Gateway detected: the Debian '$DEBIAN_SPAMASSASSIN_PACKAGE' package is part of the package set"
+    fi
+    spamassassin_cli_gate preinstall
     install_deps
+    spamassassin_cli_gate postdeps
     prepare_sources
     module_gate
     ensure_directories
@@ -1066,12 +1215,15 @@ cmd_install() {
     ok "installation complete; verify with: $PROGRAM status"
 }
 
-# Implements "update": replace payload, re-verify ownership, lint, write manifest, restart.
+# Implements "update": host CLI preflight, replace payload, re-verify ownership, lint, write
+# manifest, restart. Update installs no packages, so a missing CLI is fatal before any file changes.
 cmd_update() {
     require_root
     if ! installation_present; then
         die "no installation found at $RULES_FILE; run '$PROGRAM install' first"
     fi
+    detect_pmg_host
+    spamassassin_cli_gate update
     module_gate
     prepare_sources
     ensure_directories
@@ -1355,26 +1507,26 @@ status_transport() {
     return 0
 }
 
-# Runs the lint gate for status, or explains why it is not applicable.
+# Runs the lint gate for status with the resolved host CLI, or explains why it is not applicable.
 status_lint() {
     local output rc
     if [[ ! -f $RULES_FILE || ! -f "$PLUGIN_LIB_DIR/PMG/AIClassifier.pm" ]]; then
         status_row 'lint' 'SKIP' "not installed"
         return 0
     fi
-    if ! command -v spamassassin >/dev/null 2>&1; then
-        status_row 'lint' 'FAIL' "spamassassin CLI not found"
+    if ! spamassassin_cli_resolve; then
+        status_row 'lint' 'FAIL' "spamassassin CLI not found or does not report a version"
         return 0
     fi
     set +e
-    output=$(spamassassin --lint --siteconfigpath="$RULES_DIR" 2>&1)
+    output=$("$SPAMASSASSIN_CLI" --lint --siteconfigpath="$RULES_DIR" 2>&1)
     rc=$?
     set -e
     if ((rc != 0)) || lint_output_fatal "$output"; then
         status_row 'lint' 'FAIL' "spamassassin --lint exit $rc: ${output//$'\n'/ }"
         return 0
     fi
-    status_row 'lint' 'PASS' "spamassassin --lint clean"
+    status_row 'lint' 'PASS' "spamassassin --lint clean ($SPAMASSASSIN_CLI)"
 }
 
 # Reports whether the SpamAssassin consumer is active, or that systemd is unavailable.

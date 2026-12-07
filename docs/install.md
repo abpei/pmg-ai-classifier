@@ -1,8 +1,9 @@
-# Installing pmg-ai-classifier on a PMG node
+# Installing pmg-ai-classifier on a PMG node or a generic Debian host
 
 This guide is the per-node install walkthrough for a Proxmox Mail Gateway
-node. The installer is a single bash script, `install.sh`, with four
-subcommands: `install`, `update`, `uninstall` and `status`.
+node and for a generic Debian host. The installer is a single bash script,
+`install.sh`, with four subcommands: `install`, `update`, `uninstall` and
+`status`.
 
 Installation is per node by design. PMG cluster sync does not carry plugin
 files, so every node that should classify mail needs its own install. Score
@@ -12,10 +13,16 @@ cluster sync; see [configuration.md](configuration.md).
 ## Before you start
 
 - Root access on the node (the installer refuses to run as a normal user).
-- SpamAssassin installed, as it is on every PMG node. The installer installs
-  the remaining Debian packages: `spamassassin`, `libwww-perl`,
+- A working SpamAssassin CLI on `PATH`. On a PMG node `proxmox-spamassassin`
+  already provides it; on a generic Debian host the installer installs the
+  Debian `spamassassin` package as part of its package set and re-checks the
+  CLI afterwards. In both cases `spamassassin -V` must report a version. On a
+  PMG node a missing or unusable CLI is a loud stop before files are modified
+  and is never repaired with the conflicting Debian package.
+- The Debian packages the installer manages: `libwww-perl`,
   `liblwp-protocol-https-perl`, `libio-socket-ssl-perl`, `libjson-pp-perl` and
-  `logrotate`, plus `unzip` when fetching a release.
+  `logrotate`, plus the Debian `spamassassin` package only on a generic Debian
+  host, plus `unzip` when fetching a release.
 - Outbound HTTPS to the OpenRouter endpoint and, for `--from-release`, to
   GitHub.
 - An OpenRouter API key.
@@ -24,6 +31,50 @@ cluster sync; see [configuration.md](configuration.md).
 
 Run `./install.sh --help` for the full option list and
 `./install.sh <command> --dry-run` to see exactly what a command would do.
+
+## PMG hosts and generic Debian hosts
+
+The installer classifies the host before it installs any package or writes any
+file. A PMG node is detected from a `dpkg` record for `proxmox-spamassassin` or
+from a running or active `pmg-smtp-filter`. The two host types differ in one
+place: who provides the SpamAssassin CLI that lint runs.
+
+| Host | SpamAssassin CLI | Debian `spamassassin` package |
+|---|---|---|
+| Proxmox Mail Gateway | must already be provided by `proxmox-spamassassin`; lint runs that host binary | never installed, because it ships the same `/usr/bin/spamassassin` path |
+| Generic Debian | provided by the Debian `spamassassin` package the installer installs, then re-checked | installed as a conditional package unless `--skip-deps` is given |
+
+On a PMG node the installer prints `Proxmox Mail Gateway detected (...)` and
+keeps the Debian `spamassassin` package out of the `apt-get` transaction. If the
+host CLI is missing or does not answer `spamassassin -V` with a version, the
+installer exits 1 before `apt-get` and before writing any file. The fix hint
+names `dpkg --configure -a` and `apt-get install --reinstall
+proxmox-spamassassin`; the Debian package is explicitly not the fix there. A
+PMG node that also carries the Debian package gets a warning, because both
+packages own the same path.
+
+A PMG node with no usable CLI stops like this, before any package or file
+change:
+
+```
+error: SpamAssassin CLI missing: no 'spamassassin' command was found on PATH
+error:   this host runs Proxmox Mail Gateway (package proxmox-spamassassin is recorded by dpkg), where proxmox-spamassassin owns /usr/bin/spamassassin
+error:   fix: dpkg --configure -a; apt-get install --reinstall proxmox-spamassassin
+error:   the Debian 'spamassassin' package ships the same path and is never installed on a PMG host
+error: installer stopped before installing packages or modifying files (host SpamAssassin CLI gate)
+```
+
+On a generic Debian host with no CLI, the installer is allowed to install the
+Debian `spamassassin` package, then re-checks the CLI before it touches any
+file. If the CLI is still missing or unusable after that, the same loud failure
+applies and no file is written. With `--skip-deps` there is no package step to
+supply the CLI, so an install or update without a working host CLI stops
+immediately.
+
+Lint, in `install`, `update` and `status`, resolves `spamassassin` through
+`PATH` and runs that binary with `--lint`, printing
+`linting with host CLI: <path> (<version line>)`. A binary that exists but
+cannot report a version is treated as unusable.
 
 ## Step 1: get the installer onto the node
 
@@ -93,17 +144,29 @@ sudo ./install.sh install
 
 What the command does, in order:
 
-1. Installs the Debian packages, unless `--skip-deps` was given, then runs a
-   module gate: `LWP::UserAgent`, `LWP::Protocol::https`, `IO::Socket::SSL`,
-   `JSON::PP` and `Time::HiRes` must actually load, because package names alone
-   do not prove that. Without the HTTPS driver every production call fails
-   open, so the gate refuses to continue.
-2. Creates `/etc/pmg-ai-classifier`, `/var/lib/pmg-ai-classifier` and the log
+1. Classifies the host before installing anything, as described above. On a
+   PMG node it reports the detection and leaves the Debian `spamassassin`
+   package out of the transaction; on a generic Debian host it reports that
+   the Debian package is part of the package set.
+2. Runs the host CLI preflight: `spamassassin -V` must report a version. A PMG
+   node must already satisfy this. A generic Debian host without a CLI may
+   continue only because the next step will install the Debian `spamassassin`
+   package; `--skip-deps` removes that allowance and stops here.
+3. Installs the Debian packages, unless `--skip-deps` was given:
+   `libwww-perl`, `liblwp-protocol-https-perl`, `libio-socket-ssl-perl`,
+   `libjson-pp-perl`, `logrotate`, plus `spamassassin` only on a generic
+   Debian host, plus `unzip` when fetching a release. It then re-checks the
+   host CLI before touching any file.
+4. Runs the module gate: `LWP::UserAgent`, `LWP::Protocol::https`,
+   `IO::Socket::SSL`, `JSON::PP` and `Time::HiRes` must actually load, because
+   package names alone do not prove that. Without the HTTPS driver every
+   production call fails open, so the gate refuses to continue.
+5. Creates `/etc/pmg-ai-classifier`, `/var/lib/pmg-ai-classifier` and the log
    file.
-3. Writes the configuration from `etc/config.json.example` with your API key,
+6. Writes the configuration from `etc/config.json.example` with your API key,
    only when no usable config exists yet.
-4. Installs the plugin modules and the rules file at the load-order safe path.
-5. Runs the ownership gate: sets `root:pmg-smtp-filter` ownership and the
+7. Installs the plugin modules and the rules file at the load-order safe path.
+8. Runs the ownership gate: sets `root:pmg-smtp-filter` ownership and the
    documented modes on config, log and state directory, then proves a real
    read, a real append and traversal as `pmg-smtp-filter`. It also verifies the
    rules file and every plugin module are `root:root` 0644, so a writable
@@ -111,9 +174,15 @@ What the command does, in order:
    fix printed. This gate exists because a permission mistake fails open
    silently: mail keeps flowing, no log line is written, and nothing else
    complains.
-6. Runs `spamassassin --lint --siteconfigpath=/etc/mail/spamassassin`. A lint
-   failure rolls the payload back and does not restart the service.
-7. Restarts `pmg-smtp-filter`.
+9. Resolves the host SpamAssassin CLI and runs
+   `<host CLI> --lint --siteconfigpath=/etc/mail/spamassassin`, printing the
+   resolved path and version. A lint failure, or a CLI that is missing or
+   cannot report a version at this point, rolls the payload back and does not
+   restart the service.
+10. Restarts `pmg-smtp-filter`.
+
+The detection and host CLI preflight print before the excerpt below; this
+capture starts at the package step.
 
 A successful run looks like this (captured on the disposable test sandbox,
 where the restart was delegated with `--restart-cmd true` because that
@@ -154,16 +223,18 @@ state      PASS    present, root:pmg-smtp-filter 0750, traversable
 logrotate  PASS    present at /etc/logrotate.d/pmg-ai-classifier
 modules    PASS    LWP::UserAgent, LWP::Protocol::https, IO::Socket::SSL, JSON::PP, Time::HiRes load
 transport  PASS    default https:// OpenRouter endpoint
-lint       PASS    spamassassin --lint clean
+lint       PASS    spamassassin --lint clean (/usr/bin/spamassassin)
 service    SKIP    systemd not running (not a PMG node)
 breaker    SKIP    n/a (per-process state, not installer managed)
 status: all checks passed
 ```
 
-On a PMG node the service row reads `PASS pmg-smtp-filter active`. The two
-`SKIP` rows are expected in the sandbox: `service` because the container has
-no systemd, and `breaker` because the circuit breaker lives in each filter
-process and is not installer managed. The `transport` row reads `WARN` instead
+On a PMG node the service row reads `PASS pmg-smtp-filter active`. The `lint`
+row runs the resolved host CLI and names it in the detail, and it fails when
+that CLI is missing or does not report a version. The two `SKIP` rows are
+expected in the sandbox: `service` because the container has no systemd, and
+`breaker` because the circuit breaker lives in each filter process and is not
+installer managed. The `transport` row reads `WARN` instead
 of `PASS` when the configured `openrouter_url` is a plain `http` URL; it does
 not fail the run, but it names the unencrypted credential and evidence risk.
 
@@ -205,11 +276,15 @@ sudo ./install.sh update
 ```
 
 `update` replaces the plugin modules and rules file, re-runs the ownership
-gate, runs the lint gate and restarts the service. The configuration file and
-the API key are preserved, so no key is needed for an update. A lint failure
-rolls the payload back, so a broken update leaves the previous working files
-in place. `update` refuses to run when no installation is present; run
-`install` first.
+gate, runs the lint gate and restarts the service. Before it replaces any
+payload file it resolves the host CLI and requires it to report a version, so a
+host whose SpamAssassin package is broken fails before modification. `update`
+installs no packages, so there is no automatic repair path: a missing CLI is a
+hard stop, not something the update supplies. The configuration file and the
+API key are preserved, so no key is needed for an update. A lint failure rolls
+the payload back, so a broken update leaves the previous working files in
+place. `update` refuses to run when no installation is present; run `install`
+first.
 
 ## Uninstalling
 
@@ -269,6 +344,9 @@ the shipped defaults. Do not rename it and do not move rules under
 
 | Symptom | Cause and fix |
 |---|---|
+| `SpamAssassin CLI missing: no 'spamassassin' command was found on PATH` | on a PMG node the CLI must come from `proxmox-spamassassin`; run `dpkg --configure -a` and `apt-get install --reinstall proxmox-spamassassin`. Do not install the Debian `spamassassin` package there: both packages own `/usr/bin/spamassassin`. On a generic Debian host, install the Debian `spamassassin` package or re-run without `--skip-deps` |
+| `SpamAssassin CLI unusable: ... does not report a version` | `spamassassin -V` printed no version line; repair the package that owns the binary (`proxmox-spamassassin` on a PMG node, `spamassassin` on a generic Debian host). The installer stopped before modifying any file |
+| `warning: the Debian 'spamassassin' package is also recorded on this PMG host` | two packages own `/usr/bin/spamassassin`; run `apt-get purge spamassassin`, then `apt-get install --reinstall proxmox-spamassassin`. The warning does not replace the CLI gate |
 | `required Perl modules are not loadable` | run `apt-get install -y libwww-perl liblwp-protocol-https-perl libio-socket-ssl-perl libjson-pp-perl`, or drop `--skip-deps` |
 | `ownership gate failed` | the printed `chown`/`chmod` commands show each path; the gate verifies a real read and append, so a stat-only fix is not enough |
 | `spamassassin --lint did not load the plugin cleanly` | the payload was rolled back; read the printed lint output, fix the file named there, rerun |
