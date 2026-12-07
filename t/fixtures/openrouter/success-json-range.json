@@ -1,0 +1,21 @@
+{
+  "id": "gen-synthetic-1",
+  "object": "chat.completion",
+  "created": 1700000000,
+  "model": "qwen/qwen4-35b-a3b",
+  "choices": [
+    {
+      "index": 0,
+      "message": {
+        "role": "assistant",
+        "content": "{\"probability\": 140}"
+      },
+      "finish_reason": "stop"
+    }
+  ],
+  "usage": {
+    "prompt_tokens": 812,
+    "completion_tokens": 38,
+    "total_tokens": 850
+  }
+}

@@ -1,0 +1,5 @@
+The message is a short internal scheduling note between two colleagues.
+It contains no link, no payment request and no bulk pattern. The tone is
+conversational and the thread does not ask for any action.
+
+SPAM_PROBABILITY: 0.02

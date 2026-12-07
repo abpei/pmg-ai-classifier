@@ -1,0 +1,22 @@
+From: "Forwarded" <forward@example.invalid>
+To: alice@corp.example.invalid
+Subject: Fwd: your invoice
+Date: Sun, 13 Dec 2026 06:00:00 +0000
+MIME-Version: 1.0
+Content-Type: multipart/mixed; boundary="wrap-9"
+
+--wrap-9
+Content-Type: text/plain; charset=utf-8
+
+See the forwarded message below.
+
+--wrap-9
+Content-Type: message/rfc822
+Content-Disposition: attachment; filename="original.eml"
+
+From: "Inner Sender" <inner@example.invalid>
+Subject: Inner invoice
+Content-Type: text/plain; charset=utf-8
+
+Inner body with http://inner.example.invalid/pay
+--wrap-9--

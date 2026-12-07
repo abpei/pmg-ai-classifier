@@ -1,0 +1,19 @@
+{
+  "id": "gen-synthetic-2",
+  "object": "chat.completion",
+  "choices": [
+    {
+      "index": 0,
+      "message": {
+        "role": "assistant",
+        "content": [
+          {
+            "type": "text",
+            "text": "SPAM_PROBABILITY: 0.9"
+          }
+        ]
+      },
+      "finish_reason": "stop"
+    }
+  ]
+}

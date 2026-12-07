@@ -1,0 +1,2 @@
+The scale in the reply looks wrong for a ratio.
+SPAM_PROBABILITY: 250

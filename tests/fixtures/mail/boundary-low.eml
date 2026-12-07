@@ -1,0 +1,14 @@
+Return-Path: <hello@partner-notes.example.com>
+From: Partner Desk <hello@partner-notes.example.com>
+To: inbox@example.org
+Subject: Partner notes for December
+Date: Mon, 07 Dec 2026 09:00:00 +0000
+Message-ID: <p3a-boundary-low@example.invalid>
+X-Clean-Room-Tag: pmg-ai-classifier-p3a
+X-Fixture-Purpose: A reply exactly at the low threshold, which must fire the low symbol.
+MIME-Version: 1.0
+Content-Type: text/plain; charset=us-ascii
+
+Reference: P3A-CASE-BOUNDARY-LOW
+
+The partner notes for December are ready and the summary is short.

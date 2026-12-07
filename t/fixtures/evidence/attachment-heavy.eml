@@ -1,0 +1,83 @@
+From: "Bulk Sender" <bulk@example.invalid>
+To: alice@corp.example.invalid
+Subject: Ten attachments
+Date: Fri, 11 Dec 2026 08:15:00 +0000
+MIME-Version: 1.0
+Content-Type: multipart/mixed; boundary="many-1"
+
+--many-1
+Content-Type: text/plain; charset=utf-8
+
+Please find the attached paperwork.
+
+--many-1
+Content-Type: application/pdf
+Content-Disposition: attachment; filename="report.pdf"
+Content-Transfer-Encoding: base64
+
+JVBERi0xLjQKcmVwb3J0Cg==
+
+--many-1
+Content-Type: application/vnd.ms-excel
+Content-Disposition: attachment; filename="sheet.xlsx"
+Content-Transfer-Encoding: base64
+
+UEsDBBQABgAIAAAAIQ==
+
+--many-1
+Content-Type: image/jpeg
+Content-Disposition: attachment; filename="photo1.jpg"
+Content-Transfer-Encoding: base64
+
+/9j/4AAQSkZJRg==
+
+--many-1
+Content-Type: image/jpeg
+Content-Disposition: attachment; filename="photo2.jpg"
+Content-Transfer-Encoding: base64
+
+/9j/4AAQSkZJRg==
+
+--many-1
+Content-Type: application/zip
+Content-Disposition: attachment; filename="archive.zip"
+Content-Transfer-Encoding: base64
+
+UEsDBBQACAAIAAAAIQ==
+
+--many-1
+Content-Type: application/msword
+Content-Disposition: attachment; filename="doc.docx"
+Content-Transfer-Encoding: base64
+
+UEsDBBQABgAIAAAAIQ==
+
+--many-1
+Content-Type: application/javascript
+Content-Disposition: attachment; filename="script.js"
+Content-Transfer-Encoding: base64
+
+dmFyIGEgPSAxOwo=
+
+--many-1
+Content-Type: application/octet-stream
+Content-Disposition: attachment; filename="blob.bin"
+Content-Transfer-Encoding: base64
+
+AAECAwQFBgc=
+
+--many-1
+Content-Type: image/png
+Content-Disposition: attachment; filename="image2.png"
+Content-Transfer-Encoding: base64
+
+iVBORw0KGgoAAAANSUhEUg==
+
+--many-1
+Content-Type: text/csv
+Content-Disposition: attachment; filename="data.csv"
+Content-Transfer-Encoding: base64
+
+YSxiLGMKMSwyLDMK
+
+--many-1--

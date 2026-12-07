@@ -1,0 +1,14 @@
+Return-Path: <digest@weekly-digest.example.com>
+From: Newsletter <digest@weekly-digest.example.com>
+To: inbox@example.org
+Subject: Weekly digest for December
+Date: Mon, 07 Dec 2026 09:00:00 +0000
+Message-ID: <p3a-below-low@example.invalid>
+X-Clean-Room-Tag: pmg-ai-classifier-p3a
+X-Fixture-Purpose: A reply just below the low threshold, which must fire no symbol.
+MIME-Version: 1.0
+Content-Type: text/plain; charset=us-ascii
+
+Reference: P3A-CASE-BELOW-LOW
+
+This week in the digest: a short summary of the shipping schedule and one notice.

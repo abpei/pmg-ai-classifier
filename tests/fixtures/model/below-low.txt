@@ -1,0 +1,2 @@
+The message is a short digest with a single shipping notice.
+SPAM_PROBABILITY: 0.69

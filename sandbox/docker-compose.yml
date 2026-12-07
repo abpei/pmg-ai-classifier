@@ -1,0 +1,15 @@
+# Brings up the long-lived PMG AI Classifier test sandbox with one command:
+#   docker compose -f sandbox/docker-compose.yml up -d --build
+services:
+  sandbox:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: pmg-ai-classifier-sandbox:trixie
+    container_name: pmg-ai-classifier-sandbox
+    init: true
+    working_dir: /workspace
+    volumes:
+      # Exposes the repo to the sandbox so probes and fixtures stay in the workspace.
+      - ..:/workspace
+    command: ["sleep", "infinity"]

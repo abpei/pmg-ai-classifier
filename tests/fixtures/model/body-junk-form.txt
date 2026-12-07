@@ -1,0 +1,5 @@
+The headers look ordinary and the display name matches the claimed business,
+but the body is a keyword block typical of form-submission junk: unrelated
+commercial terms repeated with no readable message.
+
+SPAM_PROBABILITY: 0.88

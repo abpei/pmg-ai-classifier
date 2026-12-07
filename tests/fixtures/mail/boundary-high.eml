@@ -1,0 +1,14 @@
+Return-Path: <winner@prize-claims.example.com>
+From: Rewards Desk <winner@prize-claims.example.com>
+To: inbox@example.org
+Subject: Claim your reward before midnight
+Date: Mon, 07 Dec 2026 09:00:00 +0000
+Message-ID: <p3a-boundary-high@example.invalid>
+X-Clean-Room-Tag: pmg-ai-classifier-p3a
+X-Fixture-Purpose: A reply exactly at the high threshold, which must fire the high symbol.
+MIME-Version: 1.0
+Content-Type: text/plain; charset=us-ascii
+
+Reference: P3A-CASE-BOUNDARY-HIGH
+
+You have been selected to claim a reward, and the claim window closes at midnight.

@@ -1,0 +1,3 @@
+The message looks like a routine shipping confirmation. I could not settle on a
+single number, so I am describing the signals instead: a normal dispatch notice
+with no link and no request for payment.

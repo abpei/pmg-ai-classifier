@@ -1,0 +1,9 @@
+From: "Unknown Sender" <unknown@example-malformed.test>
+To: recipient@example.net
+Subject: STUB-CASE-MALFORMED Delivery notice
+Date: Mon, 07 Dec 2026 09:15:00 +0000
+Message-ID: <20261207091500.1122334455.malformed@example-malformed.test>
+MIME-Version: 1.0
+Content-Type: text/plain; charset="utf-8"
+
+A delivery notice without any usable classifier verdict.

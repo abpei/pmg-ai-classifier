@@ -1,0 +1,14 @@
+Return-Path: <no-reply@invoice-runner.example.com>
+From: Billing Robot <no-reply@invoice-runner.example.com>
+To: inbox@example.org
+Subject: Statement for account 5521
+Date: Mon, 07 Dec 2026 09:00:00 +0000
+Message-ID: <p3a-sentinel-out-of-range@example.invalid>
+X-Clean-Room-Tag: pmg-ai-classifier-p3a
+X-Fixture-Purpose: A sentinel value above the percentage range that must be rejected.
+MIME-Version: 1.0
+Content-Type: text/plain; charset=us-ascii
+
+Reference: P3A-CASE-SENTINEL-OUT-OF-RANGE
+
+Your monthly statement for account 5521 is available in the portal.

@@ -1,0 +1,4 @@
+The body is long routine logistics text with no bulk markers and no request
+for payment.
+
+SPAM_PROBABILITY: 0.75

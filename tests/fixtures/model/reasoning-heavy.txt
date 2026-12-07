@@ -1,0 +1,12 @@
+I will weigh the signals before settling on a number.
+
+The greeting is generic and the display name is a role rather than a person, so
+the spam probability: 0.35 if I weigh the sender alone. The link text and the
+destination host agree, which pulls the estimate down: spam probability: 0.22.
+The invoice narrative, the payment request and the account page lure are the
+strongest signals in the message. The greeting does not offset them.
+
+Weighing everything, this reads as a bulk payment lure with a consistent
+invoice story rather than a transactional business message.
+
+SPAM_PROBABILITY: 0.93

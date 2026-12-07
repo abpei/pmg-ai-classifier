@@ -1,0 +1,284 @@
+{
+  "schema": 1,
+  "suite": "pmg-ai-classifier P3a clean-room fixtures",
+  "expected_case_count": 15,
+  "required_categories": [
+    "ham",
+    "spam",
+    "body-junk",
+    "reasoning",
+    "missing-sentinel",
+    "json-legacy",
+    "percent",
+    "garbage-sentinel",
+    "oversized-body",
+    "threshold",
+    "api-error"
+  ],
+  "cases": [
+    {
+      "id": "ham-plain",
+      "categories": ["ham"],
+      "mail": "mail/ham-plain.eml",
+      "marker": "P3A-CASE-HAM-PLAIN",
+      "reply": "model/ham-plain.txt",
+      "status": 200,
+      "config": {},
+      "expect": {
+        "symbols": [],
+        "scores": {},
+        "verdict": "clean",
+        "probability": 0.02,
+        "error": null,
+        "requests": 1
+      }
+    },
+    {
+      "id": "spam-obvious",
+      "categories": ["spam"],
+      "mail": "mail/spam-obvious.eml",
+      "marker": "P3A-CASE-SPAM-OBVIOUS",
+      "reply": "model/spam-obvious.txt",
+      "status": 200,
+      "config": {},
+      "expect": {
+        "symbols": ["PMG_AI_SPAM_HIGH"],
+        "scores": {"PMG_AI_SPAM_HIGH": "4.0"},
+        "verdict": "high",
+        "probability": 0.97,
+        "error": null,
+        "requests": 1
+      }
+    },
+    {
+      "id": "body-junk-form",
+      "categories": ["body-junk"],
+      "mail": "mail/body-junk-form.eml",
+      "marker": "P3A-CASE-BODY-JUNK-FORM",
+      "reply": "model/body-junk-form.txt",
+      "status": 200,
+      "config": {},
+      "expect": {
+        "symbols": ["PMG_AI_SPAM_LOW"],
+        "scores": {"PMG_AI_SPAM_LOW": "1.0"},
+        "verdict": "low",
+        "probability": 0.88,
+        "error": null,
+        "requests": 1
+      }
+    },
+    {
+      "id": "reasoning-heavy",
+      "categories": ["reasoning"],
+      "mail": "mail/reasoning-heavy.eml",
+      "marker": "P3A-CASE-REASONING-HEAVY",
+      "reply": "model/reasoning-heavy.txt",
+      "status": 200,
+      "config": {},
+      "expect": {
+        "symbols": ["PMG_AI_SPAM_HIGH"],
+        "scores": {"PMG_AI_SPAM_HIGH": "4.0"},
+        "verdict": "high",
+        "probability": 0.93,
+        "error": null,
+        "requests": 1
+      }
+    },
+    {
+      "id": "missing-sentinel",
+      "categories": ["missing-sentinel"],
+      "mail": "mail/missing-sentinel.eml",
+      "marker": "P3A-CASE-MISSING-SENTINEL",
+      "reply": "model/missing-sentinel.txt",
+      "status": 200,
+      "config": {},
+      "expect": {
+        "symbols": [],
+        "scores": {},
+        "verdict": "fail_open",
+        "probability": null,
+        "error": "unusable_response",
+        "requests": 1
+      }
+    },
+    {
+      "id": "json-legacy",
+      "categories": ["json-legacy"],
+      "mail": "mail/json-legacy.eml",
+      "marker": "P3A-CASE-JSON-LEGACY",
+      "reply": "model/json-legacy.txt",
+      "status": 200,
+      "config": {},
+      "expect": {
+        "symbols": ["PMG_AI_SPAM_HIGH"],
+        "scores": {"PMG_AI_SPAM_HIGH": "4.0"},
+        "verdict": "high",
+        "probability": 0.91,
+        "error": null,
+        "requests": 1
+      }
+    },
+    {
+      "id": "percent-value",
+      "categories": ["percent"],
+      "mail": "mail/percent-value.eml",
+      "marker": "P3A-CASE-PERCENT-VALUE",
+      "reply": "model/percent-value.txt",
+      "status": 200,
+      "config": {},
+      "expect": {
+        "symbols": ["PMG_AI_SPAM_LOW"],
+        "scores": {"PMG_AI_SPAM_LOW": "1.0"},
+        "verdict": "low",
+        "probability": 0.85,
+        "error": null,
+        "requests": 1
+      }
+    },
+    {
+      "id": "sentinel-garbage",
+      "categories": ["garbage-sentinel"],
+      "mail": "mail/sentinel-garbage.eml",
+      "marker": "P3A-CASE-SENTINEL-GARBAGE",
+      "reply": "model/sentinel-garbage.txt",
+      "status": 200,
+      "config": {},
+      "expect": {
+        "symbols": [],
+        "scores": {},
+        "verdict": "fail_open",
+        "probability": null,
+        "error": "unusable_response",
+        "requests": 1
+      }
+    },
+    {
+      "id": "sentinel-out-of-range",
+      "categories": ["garbage-sentinel"],
+      "mail": "mail/sentinel-out-of-range.eml",
+      "marker": "P3A-CASE-SENTINEL-OUT-OF-RANGE",
+      "reply": "model/sentinel-out-of-range.txt",
+      "status": 200,
+      "config": {},
+      "expect": {
+        "symbols": [],
+        "scores": {},
+        "verdict": "fail_open",
+        "probability": null,
+        "error": "unusable_response",
+        "requests": 1
+      }
+    },
+    {
+      "id": "oversized-excerpt",
+      "categories": ["oversized-body"],
+      "mail": "mail/oversized-body.eml",
+      "marker": "P3A-CASE-OVERSIZED",
+      "reply": "model/oversized.txt",
+      "status": 200,
+      "config": {},
+      "request": {
+        "excludes": ["P3A-TAIL-OVERSIZED"],
+        "body_max": 9000
+      },
+      "expect": {
+        "symbols": ["PMG_AI_SPAM_LOW"],
+        "scores": {"PMG_AI_SPAM_LOW": "1.0"},
+        "verdict": "low",
+        "probability": 0.75,
+        "error": null,
+        "requests": 1
+      }
+    },
+    {
+      "id": "oversized-full-body",
+      "categories": ["oversized-body"],
+      "mail": "mail/oversized-body.eml",
+      "marker": "P3A-CASE-OVERSIZED",
+      "reply": "model/oversized.txt",
+      "status": 200,
+      "config": {"include_body": true},
+      "request": {
+        "contains": ["P3A-TAIL-OVERSIZED"],
+        "body_min": 10000,
+        "body_max": 20000
+      },
+      "expect": {
+        "symbols": ["PMG_AI_SPAM_LOW"],
+        "scores": {"PMG_AI_SPAM_LOW": "1.0"},
+        "verdict": "low",
+        "probability": 0.75,
+        "error": null,
+        "requests": 1
+      }
+    },
+    {
+      "id": "boundary-low",
+      "categories": ["threshold"],
+      "mail": "mail/boundary-low.eml",
+      "marker": "P3A-CASE-BOUNDARY-LOW",
+      "reply": "model/boundary-low.txt",
+      "status": 200,
+      "config": {},
+      "expect": {
+        "symbols": ["PMG_AI_SPAM_LOW"],
+        "scores": {"PMG_AI_SPAM_LOW": "1.0"},
+        "verdict": "low",
+        "probability": 0.7,
+        "error": null,
+        "requests": 1
+      }
+    },
+    {
+      "id": "boundary-high",
+      "categories": ["threshold"],
+      "mail": "mail/boundary-high.eml",
+      "marker": "P3A-CASE-BOUNDARY-HIGH",
+      "reply": "model/boundary-high.txt",
+      "status": 200,
+      "config": {},
+      "expect": {
+        "symbols": ["PMG_AI_SPAM_HIGH"],
+        "scores": {"PMG_AI_SPAM_HIGH": "4.0"},
+        "verdict": "high",
+        "probability": 0.9,
+        "error": null,
+        "requests": 1
+      }
+    },
+    {
+      "id": "below-low",
+      "categories": ["threshold"],
+      "mail": "mail/below-low.eml",
+      "marker": "P3A-CASE-BELOW-LOW",
+      "reply": "model/below-low.txt",
+      "status": 200,
+      "config": {},
+      "expect": {
+        "symbols": [],
+        "scores": {},
+        "verdict": "clean",
+        "probability": 0.69,
+        "error": null,
+        "requests": 1
+      }
+    },
+    {
+      "id": "api-error",
+      "categories": ["api-error"],
+      "mail": "mail/api-error.eml",
+      "marker": "P3A-CASE-API-ERROR",
+      "reply": null,
+      "status": 500,
+      "config": {},
+      "expect": {
+        "symbols": [],
+        "scores": {},
+        "verdict": "fail_open",
+        "probability": null,
+        "error": "unavailable",
+        "requests": 1
+      }
+    }
+  ]
+}

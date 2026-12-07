@@ -1,0 +1,13 @@
+# Rotates the classifier log without touching the running PMG filter processes.
+# copytruncate is used because the log is appended by short lived SpamAssassin
+# children; there is no daemon to signal, and recreating the file would lose the
+# root:pmg-smtp-filter ownership the runtime identity needs.
+/var/log/pmg-ai-classifier.log {
+    weekly
+    rotate 8
+    compress
+    delaycompress
+    missingok
+    notifempty
+    copytruncate
+}

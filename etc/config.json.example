@@ -1,0 +1,13 @@
+{
+   "include_body" : false,
+   "log_path" : "/var/log/pmg-ai-classifier.log",
+   "low_threshold" : 0.7,
+   "max_body_chars" : 6000,
+   "max_header_chars" : 200,
+   "max_tokens" : 400,
+   "high_threshold" : 0.9,
+   "model" : "qwen/qwen4-35b-a3b",
+   "openrouter_api_key" : "",
+   "openrouter_url" : "https://openrouter.ai/api/v1/chat/completions",
+   "timeout_seconds" : 8
+}

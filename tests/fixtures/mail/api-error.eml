@@ -1,0 +1,14 @@
+Return-Path: <status@uptime-notes.example.com>
+From: Status Desk <status@uptime-notes.example.com>
+To: inbox@example.org
+Subject: Service status for Monday
+Date: Mon, 07 Dec 2026 09:00:00 +0000
+Message-ID: <p3a-api-error@example.invalid>
+X-Clean-Room-Tag: pmg-ai-classifier-p3a
+X-Fixture-Purpose: A plain message used to drive the stub into an HTTP 500 response.
+MIME-Version: 1.0
+Content-Type: text/plain; charset=us-ascii
+
+Reference: P3A-CASE-API-ERROR
+
+All services reported normal for Monday and no incidents were opened.

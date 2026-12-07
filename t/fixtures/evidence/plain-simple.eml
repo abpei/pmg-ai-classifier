@@ -1,0 +1,26 @@
+Return-Path: <bounce@mailer.example.invalid>
+Received: from relay.upstream.example.invalid (192.0.2.44) by mx.example.invalid with ESMTP id x1
+MIME-Version: 1.0
+From: "Accounts Team" <accounts@billing.example.invalid>
+To: alice@corp.example.invalid, bob@corp.example.invalid
+Cc: carol@corp.example.invalid
+Bcc: dave@corp.example.invalid
+Subject: Invoice 4711 is ready
+Date: Mon, 7 Dec 2026 09:00:00 +0000
+Message-ID: <4711.abc@billing.example.invalid>
+Authentication-Results: mx.example.invalid; spf=pass
+X-Mailer: ExampleMailer 3.2
+Precedence: bulk
+List-Id: <announce.example.invalid>
+List-Unsubscribe: <https://lists.example.invalid/unsub?u=1>
+Content-Type: text/plain; charset=utf-8
+
+Dear customer,
+
+your document is at http://portal.example.invalid/review?id=4711 and the same
+portal appears again as https://portal.example.invalid/help.
+
+Reply to accounts@billing.example.invalid or see www.billing.example.invalid.
+
+Regards
+Accounts Team

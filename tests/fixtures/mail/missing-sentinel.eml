@@ -1,0 +1,15 @@
+Return-Path: <dispatch@harbor-freight.example.com>
+From: Shipping Updates <dispatch@harbor-freight.example.com>
+To: receiver@example.org
+Subject: Your shipment left the depot
+Date: Mon, 07 Dec 2026 09:00:00 +0000
+Message-ID: <p3a-missing-sentinel@example.invalid>
+X-Clean-Room-Tag: pmg-ai-classifier-p3a
+X-Fixture-Purpose: A message whose model reply carries no numeric verdict at all.
+MIME-Version: 1.0
+Content-Type: text/plain; charset=us-ascii
+
+Reference: P3A-CASE-MISSING-SENTINEL
+
+The consignment left the depot this morning and is expected at the local hub
+tomorrow. No action is required from you.

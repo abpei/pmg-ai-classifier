@@ -1,0 +1,20 @@
+From: "Alerts" <alerts@example.invalid>
+To: alice@corp.example.invalid
+Subject: Verify your account
+Date: Wed, 9 Dec 2026 11:00:00 +0000
+MIME-Version: 1.0
+Content-Type: text/html; charset=utf-8
+
+<html>
+ <head>
+  <style>body { color: red; font-size: 11px }</style>
+  <script>var trackingIdentifier = 42;</script>
+ </head>
+ <body>
+  <h1>Action required</h1>
+  <p>Verify at <a href="http://tracker.example.invalid/click?id=9">secure.example.invalid</a></p>
+  <p>or open <a href="https://www.example.invalid/login">https://www.example.invalid/login</a></p>
+  <p>Tracking pixel <img src="http://pixel.example.invalid/p.gif" alt="pixel"></p>
+  <form action="http://submit.example.invalid/post"><input name="q"></form>
+ </body>
+</html>

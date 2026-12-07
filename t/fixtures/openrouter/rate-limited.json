@@ -1,0 +1,6 @@
+{
+  "error": {
+    "message": "Rate limit exceeded: free-models-per-min",
+    "code": 429
+  }
+}

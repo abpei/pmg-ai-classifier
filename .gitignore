@@ -1,0 +1,19 @@
+# Agent and tooling files, not project content
+AGENTS.md
+IMPLEMENTATION_PLAN.md
+*.plan.md
+
+# OS and editor
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
+*.swp
+*.swo
+*~
+
+# Build and release artifacts
+*.zip
+
+# Internal process docs, local only
+docs/verification.md

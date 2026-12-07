@@ -1,0 +1,21 @@
+{
+  "id": "gen-synthetic-6",
+  "object": "chat.completion",
+  "created": 1700000000,
+  "model": "qwen/qwen4-35b-a3b",
+  "choices": [
+    {
+      "index": 0,
+      "message": {
+        "role": "assistant",
+        "content": "The message looks like a bulk mailing, but the reply stopped before the verdict"
+      },
+      "finish_reason": "length"
+    }
+  ],
+  "usage": {
+    "prompt_tokens": 812,
+    "completion_tokens": 400,
+    "total_tokens": 1212
+  }
+}

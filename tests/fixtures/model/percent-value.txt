@@ -1,0 +1,2 @@
+The catalogue pattern is consistent with a recurring marketing mailing.
+SPAM_PROBABILITY: 85

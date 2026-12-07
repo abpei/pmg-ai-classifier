@@ -1,0 +1,2 @@
+The classifier signal is unclear and the value is not numeric.
+SPAM_PROBABILITY: banana

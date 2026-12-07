@@ -1,0 +1,30 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v4
+
+      - name: Package release zip
+        run: |
+          git archive --format=zip --prefix=pmg-ai-classifier/ \
+            -o "pmg-ai-classifier-${GITHUB_REF_NAME}.zip" "${GITHUB_REF_NAME}"
+          sha256sum "pmg-ai-classifier-${GITHUB_REF_NAME}.zip" > sha256sums.txt
+
+      - name: Create GitHub release
+        uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            pmg-ai-classifier-*.zip
+            sha256sums.txt
+          generate_release_notes: true

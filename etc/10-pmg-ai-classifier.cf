@@ -1,0 +1,26 @@
+# pmg-ai-classifier SpamAssassin rules.
+#
+# Two symbols only: PMG_AI_SPAM_LOW and PMG_AI_SPAM_HIGH. There is no MED, HAM or reputation
+# boost rule, and no symbol fires below the configured low threshold. The plugin decides which
+# symbol, if any, applies, so at most one of these two can hit for a message.
+#
+# Load order (verified in the P0 sandbox and re-verified by the plugin probe): SpamAssassin
+# reads each configuration directory in sorted byte order, reads the site directory after the
+# default rules directory, and lets a later "score" directive replace an earlier one for the
+# same rule. The installer places this file at
+# /etc/mail/spamassassin/10-pmg-ai-classifier.cf.
+#
+# The "10-" prefix is load bearing. It sorts before pmg-scores.cf (which carries the PMG Spam
+# Detector custom rule scores), before custom.cf and before local.cf, so a score set in the
+# PMG GUI or by an administrator is read later and wins over the defaults below. A file name
+# that sorts after pmg-scores.cf would silently defeat every GUI override. Do not rename this
+# file, and never install rules under /usr/share/spamassassin.
+loadplugin PMG::AIClassifier
+
+header   PMG_AI_SPAM_LOW   eval:check_pmg_ai_spam_low()
+describe PMG_AI_SPAM_LOW   AI classifier: message scored in the low spam probability band
+score    PMG_AI_SPAM_LOW   1.0
+
+header   PMG_AI_SPAM_HIGH  eval:check_pmg_ai_spam_high()
+describe PMG_AI_SPAM_HIGH  AI classifier: message scored in the high spam probability band
+score    PMG_AI_SPAM_HIGH  4.0

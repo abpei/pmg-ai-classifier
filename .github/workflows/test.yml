@@ -1,0 +1,31 @@
+name: Tests
+
+# Runs the full P3a suite on every push and pull request. The suite runs inside the same sandbox
+# image the implementation used, because the integration stages install the plugin and the rules
+# file into shared SpamAssassin paths before restoring them.
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  suite:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v4
+
+      - name: Build the sandbox image
+        run: docker build -t pmg-ai-classifier-sandbox:trixie sandbox
+
+      - name: Run the P3a suite in the sandbox
+        run: |
+          docker run --rm \
+            -v "$PWD":/workspace \
+            -w /workspace \
+            pmg-ai-classifier-sandbox:trixie \
+            bash tests/run-tests.sh

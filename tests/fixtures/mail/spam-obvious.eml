@@ -1,0 +1,18 @@
+Return-Path: <notify@parcel-clearance.example.com>
+From: "Parcel Clearance Desk" <notify@parcel-clearance.example.com>
+To: recipient@example.invalid
+Subject: Your parcel is held: settle the clearance fee today
+Date: Mon, 07 Dec 2026 09:00:00 +0000
+Message-ID: <p3a-spam-obvious@example.invalid>
+X-Clean-Room-Tag: pmg-ai-classifier-p3a
+X-Fixture-Purpose: An obvious bulk pitch with urgency and a lookalike link.
+MIME-Version: 1.0
+Content-Type: text/html; charset=us-ascii
+
+<html><body>
+<p>Reference: P3A-CASE-SPAM-OBVIOUS</p>
+<p>FINAL NOTICE. Your parcel is held at the depot and will be returned within
+24 hours unless the clearance fee is settled immediately.</p>
+<p>Pay the fee here: <a href="http://parcel-clearance.example.com/pay">parcel-clearance.example.com/pay</a></p>
+<p>Do not reply to this message. This is an automated notification.</p>
+</body></html>

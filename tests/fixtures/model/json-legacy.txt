@@ -1,0 +1,2 @@
+Summary: the message resembles bulk advertising with a discount lure.
+{"probability": 0.91, "label": "bulk"}

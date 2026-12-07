@@ -1,0 +1,15 @@
+Return-Path: <offers@bright-bargain.example.com>
+From: Campaign Desk <offers@bright-bargain.example.com>
+To: inbox@example.org
+Subject: Weekend offers inside
+Date: Mon, 07 Dec 2026 09:00:00 +0000
+Message-ID: <p3a-json-legacy@example.invalid>
+X-Clean-Room-Tag: pmg-ai-classifier-p3a
+X-Fixture-Purpose: A message whose model reply falls back to the legacy JSON shape.
+MIME-Version: 1.0
+Content-Type: text/plain; charset=us-ascii
+
+Reference: P3A-CASE-JSON-LEGACY
+
+Everything in the weekend catalogue is discounted until Sunday evening. Browse
+the full list on the campaign page.

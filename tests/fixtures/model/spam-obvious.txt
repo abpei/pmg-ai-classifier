@@ -1,0 +1,5 @@
+The message is a final-notice parcel lure: an artificial deadline, an
+unfamiliar sender domain and a payment link whose host matches the display
+text only because both are controlled by the sender.
+
+SPAM_PROBABILITY: 0.97

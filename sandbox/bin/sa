@@ -1,0 +1,4 @@
+#!/bin/sh
+# Runs SpamAssassin against the PMG-style site config directory so sandbox behaviour matches PMG.
+set -eu
+exec /usr/bin/spamassassin --siteconfigpath=/etc/mail/spamassassin "$@"
