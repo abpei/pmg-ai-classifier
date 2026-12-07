@@ -53,8 +53,8 @@ PACKAGES=(libwww-perl liblwp-protocol-https-perl libio-socket-ssl-perl libjson-p
 # Packages installed only when no Proxmox Mail Gateway owns the SpamAssassin CLI.
 CONDITIONAL_PACKAGES=("$DEBIAN_SPAMASSASSIN_PACKAGE")
 
-# Release distribution (P2b). The release workflow publishes a zip of the tagged
-# tree plus sha256sums.txt; both are fetched without any GitHub token.
+# Release distribution (P2b). The release workflow publishes a node-facing zip assembled from
+# the installer's explicit allowlist plus sha256sums.txt; both are fetched without any GitHub token.
 GITHUB_REPO_SLUG='abpei/pmg-ai-classifier'
 RELEASE_API_URL_DEFAULT="https://api.github.com/repos/$GITHUB_REPO_SLUG/releases/latest"
 RELEASE_DOWNLOAD_BASE_DEFAULT="https://github.com/$GITHUB_REPO_SLUG/releases/download"
@@ -919,12 +919,12 @@ installation_present() {
 # ---------------------------------------------------------------------------
 # Release fetching (P2b)
 #
-# The release workflow publishes two assets per tag: a zip of the tagged tree
-# named pmg-ai-classifier-<tag>.zip and sha256sums.txt. Fetching is tokenless
-# (no auth header is sent and no token is read from the environment), so it works
-# on a node without git and without a GitHub account. Every failure path exits
-# before the payload is replaced, which is what keeps a broken download from
-# touching a working installation.
+# The release workflow publishes two assets per tag: a node-facing zip assembled
+# from an explicit allowlist, named pmg-ai-classifier-<tag>.zip, and sha256sums.txt.
+# Fetching is tokenless (no auth header is sent and no token is read from the
+# environment), so it works on a node without git and without a GitHub account.
+# Every failure path exits before the payload is replaced, which is what keeps a
+# broken download from touching a working installation.
 # ---------------------------------------------------------------------------
 
 # Accepts only tag values that cannot break out of the release URL path.

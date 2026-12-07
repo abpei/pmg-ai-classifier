@@ -1,14 +1,21 @@
 #!/usr/bin/env bash
 # Exercises install.sh release fetching end to end against a loopback release mirror.
-# Builds zip and tar.gz release assets with real sha256sums.txt files, serves them from a
-# local HTTP server and proves tokenless fetch, checksum verification, extraction and the
-# handoff to the normal install steps, plus that every failure aborts before any file is
-# replaced. It owns the container's install paths, cleans up after itself and refuses to
-# run on a systemd host, so it cannot touch a real PMG node.
+# Builds slim, allowlisted zip and tar.gz release assets with real sha256sums.txt files, serves
+# them from a local HTTP server and proves tokenless fetch, checksum verification, extraction and
+# the handoff to the normal install steps. It also checks the archive shape itself: every fixed
+# node-facing file and the complete Perl payload must be present under pmg-ai-classifier/, and
+# repository-only content (t/, tests/, sandbox/, .github/, .gitignore) must be absent, so an
+# unexpected packaged file is caught rather than silently ignored. Every failure path must abort
+# before any file is replaced. The probe owns the container's install paths, cleans up after
+# itself and refuses to run on a systemd host, so it cannot touch a real PMG node.
+# Set RELEASE_ASSET_ZIP to a built pmg-ai-classifier-<tag>.zip (and optionally
+# RELEASE_ASSET_CHECKSUMS) to validate the real packaging output with the same checker.
 set -uo pipefail
 
 REPO_ROOT=${REPO_ROOT:-/workspace}
 INSTALLER="$REPO_ROOT/install.sh"
+# Node-facing package root preserved as the top-level directory inside the release asset.
+PACKAGE_DIR='pmg-ai-classifier'
 
 CONFIG_DIR='/etc/pmg-ai-classifier'
 CONFIG_FILE="$CONFIG_DIR/config.json"
@@ -31,6 +38,10 @@ SERVER_PORT_FILE="$WORK_DIR/server.port"
 SERVER_SCRIPT="$WORK_DIR/server.pl"
 SERVER_PID=''
 BASE=''
+# Optional real release asset for integration runs: when set, the probe validates that zip and its
+# checksum file verbatim with the same shape checker used on the fixture.
+RELEASE_ASSET_ZIP=${RELEASE_ASSET_ZIP:-}
+RELEASE_ASSET_CHECKSUMS=${RELEASE_ASSET_CHECKSUMS:-}
 # Synthetic key: obviously not a credential, used only to prove it is stored and not printed.
 TEST_KEY='probe-test-key-not-a-real-credential'
 API_LATEST='/repos/abpei/pmg-ai-classifier/releases/latest'
@@ -124,49 +135,230 @@ request_count() {
     wc -l <"$SERVER_LOG" 2>/dev/null || printf '0'
 }
 
-# Writes a release-shaped source tree with a marker comment so updates can be told apart.
+# Copies the node-facing allowlist from the repository into a release-shaped tree, exactly as
+# the release workflow assembles the slim asset. The optional third argument omits the Perl
+# payload so the incomplete-archive failure path can still be exercised.
 build_tree() {
     local root=$1 marker=$2 skip_plugin=${3:-0}
-    mkdir -p "$root/etc/logrotate.d"
-    cp "$REPO_ROOT/etc/config.json.example" "$root/etc/config.json.example"
-    cp "$REPO_ROOT/etc/logrotate.d/pmg-ai-classifier" "$root/etc/logrotate.d/pmg-ai-classifier"
-    cat >"$root/etc/10-pmg-ai-classifier.cf" <<'STUB'
-loadplugin PMG::AIClassifier
-
-header PMG_AI_SPAM_LOW Subject =~ /^$/
-score PMG_AI_SPAM_LOW 1.0
-header PMG_AI_SPAM_HIGH Subject =~ /^$/
-score PMG_AI_SPAM_HIGH 4.0
-STUB
+    mkdir -p "$root/lib/PMG/AIClassifier" "$root/etc/logrotate.d" "$root/docs"
+    cp -p "$REPO_ROOT/install.sh" "$root/install.sh"
+    cp -p "$REPO_ROOT/LICENSE" "$root/LICENSE"
+    cp -p "$REPO_ROOT/README.md" "$root/README.md"
+    cp -p "$REPO_ROOT/etc/10-pmg-ai-classifier.cf" "$root/etc/10-pmg-ai-classifier.cf"
+    cp -p "$REPO_ROOT/etc/config.json.example" "$root/etc/config.json.example"
+    cp -p "$REPO_ROOT/etc/logrotate.d/pmg-ai-classifier" "$root/etc/logrotate.d/pmg-ai-classifier"
+    cp -p "$REPO_ROOT/docs/configuration.md" "$root/docs/configuration.md"
+    cp -p "$REPO_ROOT/docs/install.md" "$root/docs/install.md"
+    cp -p "$REPO_ROOT/docs/operations.md" "$root/docs/operations.md"
     if [[ $skip_plugin == 1 ]]; then
         return 0
     fi
-    mkdir -p "$root/lib/PMG/AIClassifier"
-    cp "$REPO_ROOT/lib/PMG/AIClassifier/Config.pm" "$root/lib/PMG/AIClassifier/Config.pm"
-    cp "$REPO_ROOT/lib/PMG/AIClassifier/Evidence.pm" "$root/lib/PMG/AIClassifier/Evidence.pm"
-    cat >"$root/lib/PMG/AIClassifier.pm" <<'STUB'
-package PMG::AIClassifier;
-
-# Probe stub for the release probe: a minimal Mail::SpamAssassin::Plugin subclass so
-# lint proves the installed module can be instantiated from the Perl include path.
-use strict;
-use warnings;
-
-use Mail::SpamAssassin::Plugin;
-
-our @ISA = qw(Mail::SpamAssassin::Plugin);
-our $VERSION = '0.1.0';
-
-sub new {
-    my ($class, $mailsa) = @_;
-    my $self = $class->SUPER::new($mailsa);
-    bless($self, $class);
-    return $self;
+    cp -p "$REPO_ROOT/lib/PMG/AIClassifier.pm" "$root/lib/PMG/AIClassifier.pm"
+    cp -p "$REPO_ROOT"/lib/PMG/AIClassifier/*.pm "$root/lib/PMG/AIClassifier/"
+    # The marker proves an update really replaced the entry module; a trailing comment keeps the
+    # real plugin loadable while making each fixture distinguishable.
+    printf '\n# release marker: %s\n' "$marker" >>"$root/lib/PMG/AIClassifier.pm"
 }
 
-1;
-STUB
-    printf '\n# release marker: %s\n' "$marker" >>"$root/lib/PMG/AIClassifier.pm"
+# Prints the fixed asset-relative files every slim release must carry, independent of the repo.
+release_fixed_entries() {
+    printf '%s\n' \
+        install.sh \
+        LICENSE \
+        README.md \
+        etc/10-pmg-ai-classifier.cf \
+        etc/config.json.example \
+        etc/logrotate.d/pmg-ai-classifier \
+        docs/configuration.md \
+        docs/install.md \
+        docs/operations.md \
+        lib/PMG/AIClassifier.pm
+}
+
+# Prints the asset-relative file list the slim release zip must carry: the fixed node-facing
+# files plus every Perl payload submodule present in the repository.
+release_expected_entries() {
+    release_fixed_entries
+    local module
+    for module in "$REPO_ROOT"/lib/PMG/AIClassifier/*.pm; do
+        printf 'lib/PMG/AIClassifier/%s\n' "$(basename -- "$module")"
+    done
+}
+
+# Prints the payload files the entry module imports, which a slim archive cannot omit without
+# breaking the installed plugin.
+release_required_payload() {
+    printf 'lib/PMG/AIClassifier.pm\n'
+    sed -n -E 's|^use PMG::AIClassifier::([A-Za-z0-9_]+);.*|lib/PMG/AIClassifier/\1.pm|p' \
+        "$REPO_ROOT/lib/PMG/AIClassifier.pm"
+}
+
+# Prints the basenames of every payload submodule in the repository.
+release_payload_basenames() {
+    local module
+    for module in "$REPO_ROOT"/lib/PMG/AIClassifier/*.pm; do
+        basename -- "$module"
+    done
+}
+
+# Checks a release zip against the slim allowlist and prints one line per violation. It detects
+# missing required files, unexpected packaged files, excluded repository content, duplicate or
+# unsafe entries, and a non-executable install.sh. Returns 0 only on an exact match.
+release_shape_errors() {
+    local zip=$1 topdir=$2
+    local dir violations mode entry
+    dir=$(mktemp -d "$WORK_DIR/shape.XXXXXX") || { printf 'cannot create shape work directory\n'; return 1; }
+    violations="$dir/violations"
+    : >"$violations"
+
+    if [[ ! -f $zip ]]; then
+        printf 'archive not found: %s\n' "$zip"
+        return 1
+    fi
+    if ! unzip -Z1 "$zip" >"$dir/entries" 2>"$dir/unzip.err"; then
+        printf 'not a readable zip: %s\n' "$(tr '\n' ' ' <"$dir/unzip.err")"
+        return 1
+    fi
+
+    # Drops directory entries, strips the package prefix, and records anything outside the
+    # expected top-level directory or carrying a traversal component.
+    : >"$dir/actual.raw"
+    awk -v prefix="$topdir/" -v act="$dir/actual.raw" -v viol="$violations" '
+        /\/$/ { next }
+        {
+            if (index($0, prefix) == 1) {
+                rel = substr($0, length(prefix) + 1)
+                if (rel ~ /(^|\/)\.\.(\/|$)/) print "unsafe path: " $0 > viol
+                else print rel > act
+            } else {
+                print "outside top directory: " $0 > viol
+            }
+        }
+    ' "$dir/entries"
+    LC_ALL=C sort "$dir/actual.raw" >"$dir/actual"
+
+    release_expected_entries | LC_ALL=C sort -u >"$dir/expected"
+    {
+        comm -23 "$dir/expected" "$dir/actual" | sed 's/^/missing: /'
+        comm -13 "$dir/expected" "$dir/actual" | sed 's/^/unexpected: /'
+        uniq -d "$dir/actual" | sed 's/^/duplicate: /'
+    } >>"$violations"
+
+    # Checks payload completeness independently of the repository glob.
+    release_required_payload | LC_ALL=C sort -u >"$dir/required-payload"
+    comm -23 "$dir/required-payload" "$dir/actual" | sed 's/^/missing payload: /' >>"$violations"
+
+    # Repository-only content must never ride along in the node-facing asset.
+    while IFS= read -r entry; do
+        case $entry in
+            t|t/*|tests|tests/*|sandbox|sandbox/*|.github|.github/*|.gitignore|.gitignore/*)
+                printf 'excluded: %s\n' "$entry" >>"$violations"
+                ;;
+        esac
+    done <"$dir/actual"
+
+    # The installer runs straight from the unpacked asset, so its executable bit matters.
+    mode=$(unzip -Z "$zip" | awk -v target="$topdir/install.sh" '$NF == target { print $1; exit }')
+    case $mode in
+        -rwx*) ;;
+        '') printf 'install.sh missing from archive\n' >>"$violations" ;;
+        *) printf 'install.sh is not executable (mode %s)\n' "$mode" >>"$violations" ;;
+    esac
+
+    if [[ -s $violations ]]; then
+        LC_ALL=C sort -u "$violations"
+        return 1
+    fi
+    return 0
+}
+
+# Asserts that a release archive matches the slim allowlist exactly.
+assert_shape_accepted() {
+    local label=$1 zip=$2 errors
+    if errors=$(release_shape_errors "$zip" "$PACKAGE_DIR" 2>&1); then
+        pass "$label"
+    else
+        fail "$label" "$errors"
+    fi
+}
+
+# Asserts that the shape checker rejects an archive and names the expected violation.
+assert_shape_rejected() {
+    local label=$1 zip=$2 expected=$3 errors
+    errors=$(release_shape_errors "$zip" "$PACKAGE_DIR" 2>&1)
+    if [[ -n $errors && $errors == *"$expected"* ]]; then
+        pass "$label"
+    else
+        fail "$label" "expected '$expected'; got: ${errors:-no violations}"
+    fi
+}
+
+# Asserts that a zip carries an asset-relative path.
+assert_archive_has_path() {
+    local zip=$1 path=$2
+    if unzip -Z1 "$zip" | awk -v prefix="$PACKAGE_DIR/" -v target="$path" '
+        /\/$/ { next }
+        index($0, prefix) == 1 {
+            if (substr($0, length(prefix) + 1) == target) found = 1
+        }
+        END { exit !found }
+    '; then
+        pass "asset includes: $path"
+    else
+        fail "asset missing: $path"
+    fi
+}
+
+# Asserts that a zip has no entry at or below an excluded top-level path.
+assert_archive_lacks_path() {
+    local zip=$1 path=$2
+    if unzip -Z1 "$zip" | awk -v prefix="$PACKAGE_DIR/" -v target="$path" '
+        /\/$/ { next }
+        index($0, prefix) == 1 {
+            rel = substr($0, length(prefix) + 1)
+            if (rel == target || index(rel, target "/") == 1) found = 1
+        }
+        END { exit !found }
+    '; then
+        fail "asset excludes: $path" "found entries under $path"
+    else
+        pass "asset excludes: $path"
+    fi
+}
+
+# Asserts the archive name follows the pmg-ai-classifier-<tag> asset naming pattern.
+assert_asset_name() {
+    local path=$1 label=$2 base
+    base=$(basename -- "$path")
+    if [[ $base =~ ^pmg-ai-classifier-[A-Za-z0-9._-]+\.(zip|tar\.gz)$ ]]; then
+        pass "$label: asset name $base"
+    else
+        fail "$label: asset name" "got $base"
+    fi
+}
+
+# Asserts a sha256sums.txt asset names exactly the release archive and validates it.
+assert_checksum_asset() {
+    local label=$1 sums=$2 asset=$3
+    if [[ ! -f $sums ]]; then
+        fail "$label: checksum asset present" "missing $sums"
+        return
+    fi
+    if [[ $(wc -l <"$sums") -eq 1 ]]; then
+        pass "$label: checksum asset carries one entry"
+    else
+        fail "$label: checksum asset carries one entry" "found $(wc -l <"$sums") lines"
+    fi
+    if awk -v name="$asset" 'NF == 2 && $2 == name { found++ } END { exit !(found == 1) }' "$sums"; then
+        pass "$label: checksum asset names $asset"
+    else
+        fail "$label: checksum asset names $asset" "$(cat "$sums")"
+    fi
+    if ( cd "$(dirname -- "$sums")" && sha256sum --check --strict "$(basename -- "$sums")" >/dev/null 2>&1 ); then
+        pass "$label: checksum validates"
+    else
+        fail "$label: checksum validates"
+    fi
 }
 
 # Builds a zip of a tree the way the release workflow does: a prefixed top directory.
@@ -241,6 +433,49 @@ prepare_release_fixtures() {
     mkdir -p "$DIST/incomplete/v0.1.0"
     zip_tree "$incomplete" "$DIST/incomplete/v0.1.0/pmg-ai-classifier-v0.1.0.zip"
     write_checksums "$DIST/incomplete/v0.1.0" pmg-ai-classifier-v0.1.0.zip
+
+    # Slim-shape negatives: each tampered copy must be refused by the shape checker, proving it
+    # detects unexpected and excluded packaged files and not merely missing ones.
+    local tamper="$WORK_DIR/tampered"
+
+    mkdir -p "$tamper/extra"
+    cp -a "$v1" "$tamper/extra/pmg-ai-classifier"
+    mkdir -p "$tamper/extra/pmg-ai-classifier/sandbox/probes" \
+        "$tamper/extra/pmg-ai-classifier/tests" \
+        "$tamper/extra/pmg-ai-classifier/t" \
+        "$tamper/extra/pmg-ai-classifier/.github/workflows"
+    printf '# leaked sandbox content\n' >"$tamper/extra/pmg-ai-classifier/sandbox/probes/leak.txt"
+    printf '# leaked test content\n' >"$tamper/extra/pmg-ai-classifier/tests/leak.txt"
+    printf '# leaked unit test\n' >"$tamper/extra/pmg-ai-classifier/t/leak.t"
+    printf '# leaked workflow\n' >"$tamper/extra/pmg-ai-classifier/.github/workflows/leak.yml"
+    printf 'results/\n' >"$tamper/extra/pmg-ai-classifier/.gitignore"
+    printf '# internal notes\n' >"$tamper/extra/pmg-ai-classifier/docs/verification.md"
+    printf '# stray root file\n' >"$tamper/extra/pmg-ai-classifier/NOTES.txt"
+    printf 'package PMG::AIClassifier::Stray;\n1;\n' \
+        >"$tamper/extra/pmg-ai-classifier/lib/PMG/AIClassifier/Stray.pm"
+    zip_tree "$tamper/extra/pmg-ai-classifier" "$tamper/pmg-ai-classifier-v0.1.0-extra.zip"
+
+    mkdir -p "$tamper/outside"
+    cp -a "$v1" "$tamper/outside/pmg-ai-classifier"
+    printf '# stray archive member\n' >"$tamper/outside/stray.txt"
+    ( cd "$tamper/outside" && zip -qr "$tamper/pmg-ai-classifier-v0.1.0-outside.zip" "$PACKAGE_DIR" stray.txt )
+
+    mkdir -p "$tamper/missing-module"
+    cp -a "$v1" "$tamper/missing-module/pmg-ai-classifier"
+    rm -f "$tamper/missing-module/pmg-ai-classifier/lib/PMG/AIClassifier/Sentinel.pm"
+    zip_tree "$tamper/missing-module/pmg-ai-classifier" \
+        "$tamper/pmg-ai-classifier-v0.1.0-missing-module.zip"
+
+    mkdir -p "$tamper/missing-doc"
+    cp -a "$v1" "$tamper/missing-doc/pmg-ai-classifier"
+    rm -f "$tamper/missing-doc/pmg-ai-classifier/docs/operations.md"
+    zip_tree "$tamper/missing-doc/pmg-ai-classifier" \
+        "$tamper/pmg-ai-classifier-v0.1.0-missing-doc.zip"
+
+    mkdir -p "$tamper/noexec"
+    cp -a "$v1" "$tamper/noexec/pmg-ai-classifier"
+    chmod 0644 "$tamper/noexec/pmg-ai-classifier/install.sh"
+    zip_tree "$tamper/noexec/pmg-ai-classifier" "$tamper/pmg-ai-classifier-v0.1.0-noexec.zip"
 }
 
 # Writes the loopback mirror: a static docroot server that records every request and
@@ -393,6 +628,69 @@ start_server
 printf '== release probe: mirror is up at %s ==\n' "$BASE"
 if [[ $BASE == http://127.0.0.1:* ]]; then pass 'loopback release mirror started'; else fail 'loopback release mirror started' "$BASE"; fi
 
+printf '== release probe: slim asset shape ==\n'
+V1_ZIP="$DIST/download/v0.1.0/pmg-ai-classifier-v0.1.0.zip"
+assert_asset_name "$V1_ZIP" 'slim fixture'
+assert_shape_accepted 'slim fixture matches the node-facing allowlist exactly' "$V1_ZIP"
+assert_checksum_asset 'slim fixture' "$DIST/download/v0.1.0/sha256sums.txt" 'pmg-ai-classifier-v0.1.0.zip'
+
+# Every fixed node-facing file ships under the pmg-ai-classifier/ root.
+while IFS= read -r required; do
+    assert_archive_has_path "$V1_ZIP" "$required"
+done < <(release_fixed_entries)
+
+# The complete Perl payload ships: the entry module plus every submodule in the repository.
+while IFS= read -r module; do
+    assert_archive_has_path "$V1_ZIP" "lib/PMG/AIClassifier/$module"
+done < <(release_payload_basenames)
+
+# Repository-only content is absent from the node-facing asset.
+for excluded in t tests sandbox .github .gitignore; do
+    assert_archive_lacks_path "$V1_ZIP" "$excluded"
+done
+
+# Tampered archives must each be rejected with a named violation, proving the checker notices
+# unexpected packaged files rather than only comparing against a presence list.
+TAMPER="$WORK_DIR/tampered"
+assert_shape_rejected 'shape checker flags a stray document' \
+    "$TAMPER/pmg-ai-classifier-v0.1.0-extra.zip" 'unexpected: docs/verification.md'
+assert_shape_rejected 'shape checker flags a stray root file' \
+    "$TAMPER/pmg-ai-classifier-v0.1.0-extra.zip" 'unexpected: NOTES.txt'
+assert_shape_rejected 'shape checker flags a stray payload module' \
+    "$TAMPER/pmg-ai-classifier-v0.1.0-extra.zip" 'unexpected: lib/PMG/AIClassifier/Stray.pm'
+assert_shape_rejected 'shape checker flags leaked sandbox content' \
+    "$TAMPER/pmg-ai-classifier-v0.1.0-extra.zip" 'excluded: sandbox/probes/leak.txt'
+assert_shape_rejected 'shape checker flags leaked tests content' \
+    "$TAMPER/pmg-ai-classifier-v0.1.0-extra.zip" 'excluded: tests/leak.txt'
+assert_shape_rejected 'shape checker flags leaked t content' \
+    "$TAMPER/pmg-ai-classifier-v0.1.0-extra.zip" 'excluded: t/leak.t'
+assert_shape_rejected 'shape checker flags leaked workflow content' \
+    "$TAMPER/pmg-ai-classifier-v0.1.0-extra.zip" 'excluded: .github/workflows/leak.yml'
+assert_shape_rejected 'shape checker flags a packaged .gitignore' \
+    "$TAMPER/pmg-ai-classifier-v0.1.0-extra.zip" 'excluded: .gitignore'
+assert_shape_rejected 'shape checker flags a missing payload module' \
+    "$TAMPER/pmg-ai-classifier-v0.1.0-missing-module.zip" 'missing: lib/PMG/AIClassifier/Sentinel.pm'
+assert_shape_rejected 'shape checker flags a missing operator doc' \
+    "$TAMPER/pmg-ai-classifier-v0.1.0-missing-doc.zip" 'missing: docs/operations.md'
+assert_shape_rejected 'shape checker flags a non-executable installer' \
+    "$TAMPER/pmg-ai-classifier-v0.1.0-noexec.zip" 'install.sh is not executable'
+assert_shape_rejected 'shape checker flags an entry outside the package root' \
+    "$TAMPER/pmg-ai-classifier-v0.1.0-outside.zip" 'outside top directory: stray.txt'
+
+# Integration hook: when a real built asset is supplied, validate it with the same checker.
+if [[ -n $RELEASE_ASSET_ZIP ]]; then
+    printf '== release probe: supplied release asset ==\n'
+    assert_asset_name "$RELEASE_ASSET_ZIP" 'supplied asset'
+    case $RELEASE_ASSET_ZIP in
+        *.zip) assert_shape_accepted 'supplied asset matches the node-facing allowlist exactly' "$RELEASE_ASSET_ZIP" ;;
+        *) fail 'supplied asset is a zip' "got $RELEASE_ASSET_ZIP" ;;
+    esac
+    supplied_sums=${RELEASE_ASSET_CHECKSUMS:-$(dirname -- "$RELEASE_ASSET_ZIP")/sha256sums.txt}
+    assert_checksum_asset 'supplied asset' "$supplied_sums" "$(basename -- "$RELEASE_ASSET_ZIP")"
+else
+    printf 'NOTE no RELEASE_ASSET_ZIP supplied; verified the allowlist fixture only\n'
+fi
+
 printf '== release probe: option validation ==\n'
 invoke bash "$INSTALLER" --help
 assert_output_contains '--from-release'
@@ -449,8 +747,11 @@ assert_served 'GET /download/v0.1.0/sha256sums.txt auth=no'
 assert_served 'GET /download/v0.1.0/pmg-ai-classifier-v0.1.0.zip auth=no'
 assert_tokenless_requests
 
+# A slim asset install must land the entry module plus every payload submodule from the archive.
 assert_file "$PLUGIN_FILE"
-assert_file "$PLUGIN_SUBDIR/Config.pm"
+while IFS= read -r module; do
+    assert_file "$PLUGIN_SUBDIR/$module"
+done < <(release_payload_basenames)
 assert_file "$RULES_FILE"
 assert_file "$CONFIG_FILE"
 assert_file "$LOG_FILE"

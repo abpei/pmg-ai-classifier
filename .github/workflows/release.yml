@@ -8,6 +8,10 @@ on:
 permissions:
   contents: write
 
+env:
+  # Node-facing package root: preserved as the top-level directory inside the asset archive.
+  PACKAGE_DIR: pmg-ai-classifier
+
 jobs:
   release:
     runs-on: ubuntu-latest
@@ -15,11 +19,92 @@ jobs:
       - name: Check out source
         uses: actions/checkout@v4
 
-      - name: Package release zip
+      # Builds the archive tree from an explicit allowlist instead of packaging the whole tagged
+      # tree. A node only needs the installer, the Perl payload, the SpamAssassin rules and
+      # config, the operator docs and the licence/readme; the test suite, the sandbox and the
+      # repository metadata stay in the repository and its source archive, and are never part
+      # of the release asset.
+      - name: Assemble the node-facing release tree
+        shell: bash
         run: |
-          git archive --format=zip --prefix=pmg-ai-classifier/ \
-            -o "pmg-ai-classifier-${GITHUB_REF_NAME}.zip" "${GITHUB_REF_NAME}"
-          sha256sum "pmg-ai-classifier-${GITHUB_REF_NAME}.zip" > sha256sums.txt
+          set -euo pipefail
+          stage="$RUNNER_TEMP/release/$PACKAGE_DIR"
+          mkdir -p "$stage/lib/PMG/AIClassifier" "$stage/etc/logrotate.d" "$stage/docs"
+
+          # Installer, licence and readme sit at the top of the packaged tree.
+          cp -p install.sh LICENSE README.md "$stage/"
+
+          # Plugin module plus every payload module it loads.
+          cp -p lib/PMG/AIClassifier.pm "$stage/lib/PMG/"
+          cp -p lib/PMG/AIClassifier/*.pm "$stage/lib/PMG/AIClassifier/"
+
+          # SpamAssassin rules, configuration example and log rotation config.
+          cp -p etc/10-pmg-ai-classifier.cf etc/config.json.example "$stage/etc/"
+          cp -p etc/logrotate.d/pmg-ai-classifier "$stage/etc/logrotate.d/"
+
+          # Operator documentation shipped with the asset.
+          cp -p docs/configuration.md docs/install.md docs/operations.md "$stage/docs/"
+
+      # Produces the established asset shape: pmg-ai-classifier-<tag>.zip carrying the
+      # pmg-ai-classifier/ top-level directory, plus sha256sums.txt.
+      - name: Package release zip
+        shell: bash
+        run: |
+          set -euo pipefail
+          name="${PACKAGE_DIR}-${GITHUB_REF_NAME}.zip"
+          ( cd "$RUNNER_TEMP/release" && zip -qr -X "$GITHUB_WORKSPACE/$name" "$PACKAGE_DIR" )
+          sha256sum "$name" > sha256sums.txt
+
+      # Fails the release if the archive carries any path outside the allowlist, is missing an
+      # allowlisted file, ships a non-executable installer, or mismatches its own checksum.
+      - name: Verify the archive allowlist
+        shell: bash
+        run: |
+          set -euo pipefail
+          name="${PACKAGE_DIR}-${GITHUB_REF_NAME}.zip"
+
+          {
+            printf '%s\n' \
+              install.sh \
+              LICENSE \
+              README.md \
+              etc/10-pmg-ai-classifier.cf \
+              etc/config.json.example \
+              etc/logrotate.d/pmg-ai-classifier \
+              docs/configuration.md \
+              docs/install.md \
+              docs/operations.md \
+              lib/PMG/AIClassifier.pm \
+              lib/PMG/AIClassifier/*.pm
+          } | sort >"$RUNNER_TEMP/expected-entries.txt"
+
+          # Drops directory entries, strips the package prefix and flags anything outside it, so
+          # an unexpected file shows up in the diff instead of being silently ignored.
+          unzip -Z1 "$name" | awk -v prefix="$PACKAGE_DIR/" '
+            /\/$/ { next }
+            index($0, prefix) == 1 { print substr($0, length(prefix) + 1); next }
+            { print "outside-package-root: " $0 }
+          ' | sort >"$RUNNER_TEMP/actual-entries.txt"
+
+          if ! diff -u "$RUNNER_TEMP/expected-entries.txt" "$RUNNER_TEMP/actual-entries.txt"; then
+            echo "::error::release archive does not match the node-facing allowlist"
+            exit 1
+          fi
+
+          # Extraction restores the stored mode, so the installer must still be executable.
+          mode=$(unzip -Z "$name" | awk -v target="$PACKAGE_DIR/install.sh" '$NF == target { print $1 }')
+          case "$mode" in
+            -rwx*) ;;
+            *)
+              echo "::error::install.sh is not executable in $name (mode ${mode:-unknown})"
+              exit 1
+              ;;
+          esac
+
+          sha256sum --check --strict sha256sums.txt
+
+          echo "packaged $(wc -l <"$RUNNER_TEMP/actual-entries.txt") files:"
+          unzip -Z1 "$name" | grep -v '/$'
 
       - name: Create GitHub release
         uses: softprops/action-gh-release@v2

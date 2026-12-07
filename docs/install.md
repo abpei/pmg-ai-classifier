@@ -92,7 +92,11 @@ cd pmg-ai-classifier
 
 The script itself is not installed system wide; run it from the checkout or
 from the extracted release tree. It finds the payload relative to its own
-location, so keep `install.sh`, `lib/`, `etc/` and `tests/` together.
+location, so keep `install.sh`, `lib/` and `etc/` together. The extracted
+release tree also carries `docs/`, `LICENSE` and `README.md`, and the exact
+file list is in [Release assets](../README.md#release-assets). It does not
+carry `t/`, `tests/`, `sandbox/` or repository metadata: those exist only in
+the source repository.
 
 ## Step 2: give the installer the API key
 
@@ -131,10 +135,13 @@ sudo ./install.sh install --from-release
 This is tokenless: no GitHub account, token or auth header is used. The
 installer resolves the latest release tag, downloads the release zip and its
 `sha256sums.txt`, verifies the checksum, extracts the tree to a temporary
-directory and installs from there. A failed download, a missing or ambiguous
-checksum entry or a checksum mismatch aborts before any installed file is
-replaced, so a broken fetch cannot damage a working node. Pin a tag with
-`--release-tag v0.1.0`.
+directory and installs from there. The zip is the node-facing asset described
+in [Release assets](../README.md#release-assets): it carries the installer, the
+complete Perl payload, the three `etc` files, the configuration, install and
+operations docs, `LICENSE` and `README.md`, and no developer material. A failed
+download, a missing or ambiguous checksum entry or a checksum mismatch aborts
+before any installed file is replaced, so a broken fetch cannot damage a
+working node. Pin a tag with `--release-tag v0.1.0`.
 
 From a local checkout, drop `--from-release`:
 

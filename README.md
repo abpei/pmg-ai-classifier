@@ -24,6 +24,7 @@ approval.
 - [Fail-open philosophy](#fail-open-philosophy)
 - [How one message is classified](#how-one-message-is-classified)
 - [Requirements](#requirements)
+- [Release assets](#release-assets)
 - [Install, update, uninstall, status](#install-update-uninstall-status)
 - [Configuration reference](#configuration-reference)
 - [Log format](#log-format)
@@ -164,6 +165,32 @@ test so a future pattern change is a deliberate decision.
 - An OpenRouter API key.
 
 `unzip` is installed automatically when `--from-release` is used.
+
+## Release assets
+
+Each tag publishes two assets: `pmg-ai-classifier-<tag>.zip` and
+`sha256sums.txt`, whose checksum the installer verifies before extracting.
+
+The zip is built from an explicit node-facing allowlist, not from the whole
+tagged tree. Under the `pmg-ai-classifier/` top-level directory it carries
+exactly these files:
+
+- `install.sh`
+- the complete Perl payload: `lib/PMG/AIClassifier.pm` plus the six modules
+  under `lib/PMG/AIClassifier/` (`Breaker.pm`, `Client.pm`, `Config.pm`,
+  `Evidence.pm`, `Logger.pm`, `Sentinel.pm`)
+- `etc/10-pmg-ai-classifier.cf`, `etc/config.json.example` and
+  `etc/logrotate.d/pmg-ai-classifier`
+- `docs/configuration.md`, `docs/install.md` and `docs/operations.md`
+- `LICENSE` and `README.md`
+
+Developer and repository material is deliberately absent: the Perl unit suites
+in `t/`, the integration suite and fixtures in `tests/`, the sandbox in
+`sandbox/`, the workflow and other repository metadata in `.github/`, and the
+internal planning and verification notes in `docs/` all stay in the repository
+and its source archive. The installer needs only `install.sh`, `lib/` and
+`etc/` from the extracted tree; the bundled operator docs, licence and readme
+are there for the person installing.
 
 ## Install, update, uninstall, status
 
@@ -439,8 +466,9 @@ docker compose -f sandbox/docker-compose.yml exec -T sandbox bash /workspace/tes
 
 `tests/README.md` documents the fixture manifest and the seeded-fault harness.
 CI runs the suite on push and pull request; the release workflow publishes a
-zip of the tagged tree plus `sha256sums.txt`, which is what the installer
-verifies.
+zip assembled from the explicit node-facing allowlist described in
+[Release assets](#release-assets), plus `sha256sums.txt`, which is what the
+installer verifies.
 
 ## License
 

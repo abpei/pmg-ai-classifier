@@ -60,7 +60,12 @@ normal install steps. It also proves that a wrong checksum, missing metadata, an
 unreachable mirror, a checksum file with no archive, a path-like checksum entry,
 a corrupt archive and an archive without the plugin tree all abort before any
 file is replaced, and that a failed first install creates nothing. The mirror
-logs every request and asserts that no auth header is ever sent.
+logs every request and asserts that no auth header is ever sent. The probe also
+checks the archive shape itself: every node-facing file and the complete Perl
+payload must sit under `pmg-ai-classifier/`, and `t/`, `tests/`, `sandbox/`,
+`.github/` and `.gitignore` must be absent, with tampered archives proving an
+extra or missing file is rejected. Set `RELEASE_ASSET_ZIP` to a built asset to
+run the same checks against real packaging output.
 
 The client probe runs a loopback HTTP server inside the container and drives the
 real `LWP::UserAgent` path, so it verifies the request shape, the sentinel
