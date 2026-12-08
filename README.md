@@ -8,9 +8,8 @@ chat completions endpoint, reads the spam probability the model states on its
 final line, and maps that probability to one of two SpamAssassin symbols. Mail
 delivery never depends on the classifier: every failure mode fails open.
 
-Status: v0.1 implementation, distributed through GitHub releases. The first
-tagged release (`v0.1.0`) is published after the readiness review and separate
-approval.
+Status: production implementation, distributed through GitHub releases. Each
+tagged release is published after review and separate approval.
 
 - Repository: <https://github.com/abpei/pmg-ai-classifier>
 - License: MIT
@@ -206,7 +205,7 @@ sudo ./install.sh install --api-key-file /root/openrouter.key
 
 # Update the payload from the latest release, or pin a tag
 sudo ./install.sh update --from-release
-sudo ./install.sh update --from-release --release-tag v0.1.1
+sudo ./install.sh update --from-release --release-tag vX.Y.Z
 
 # Inspect every component; exits non-zero when a check fails
 sudo ./install.sh status
@@ -447,7 +446,7 @@ unreachable or failing classifier only adds log lines and no score.
 - Live PMG specifics (where the web interface renders custom scores, how the
   tracking centre displays Message-IDs, the service unit name) are version
   dependent; confirm them on your node during rollout.
-- Repository creation, pushes and the `v0.1.0` tag happen only with separate
+- Repository changes are committed, pushed and tagged only with separate
   approval. This README describes the implemented behavior of the staged tree.
 
 ## Development and tests

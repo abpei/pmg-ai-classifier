@@ -141,7 +141,7 @@ complete Perl payload, the three `etc` files, the configuration, install and
 operations docs, `LICENSE` and `README.md`, and no developer material. A failed
 download, a missing or ambiguous checksum entry or a checksum mismatch aborts
 before any installed file is replaced, so a broken fetch cannot damage a
-working node. Pin a tag with `--release-tag v0.1.0`.
+working node. Pin a tag with `--release-tag <tag>`.
 
 From a local checkout, drop `--from-release`:
 
@@ -276,7 +276,7 @@ spamassassin --lint -D 2>&1 | grep -i 'pmg_ai_spam'
 sudo ./install.sh update --from-release
 
 # A specific tag
-sudo ./install.sh update --from-release --release-tag v0.1.1
+sudo ./install.sh update --from-release --release-tag vX.Y.Z
 
 # From a local checkout
 sudo ./install.sh update
