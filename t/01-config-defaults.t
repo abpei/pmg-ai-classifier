@@ -31,7 +31,7 @@ is($config->timeout_seconds, 8, 'default timeout_seconds is 8');
 is($config->max_tokens, 400, 'default max_tokens is 400');
 is($config->low_threshold, 0.70, 'default low_threshold is 0.70');
 is($config->high_threshold, 0.90, 'default high_threshold is 0.90');
-is($config->max_body_chars, 6000, 'default max_body_chars is 6000');
+is($config->max_body_chars, 3000, 'default max_body_chars is 3000');
 is($config->max_header_chars, 200, 'default max_header_chars is 200');
 is($config->log_path, '/var/log/pmg-ai-classifier.log', 'default log path matches the frozen decision');
 is($config->include_body, 0, 'include_body defaults to false');

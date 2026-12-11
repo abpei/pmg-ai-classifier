@@ -34,8 +34,8 @@ The plugin probe installs the real entry module, every `PMG::AIClassifier::*`
 module and the shipped rules file into the production paths inside the
 container. It drives the real `spamassassin` CLI against clean-room fixtures with
 a loopback OpenRouter stub and proves: `spamassassin --lint` passes and makes no
-API call or log line, the spam fixture fires only `PMG_AI_SPAM_HIGH` at 4.0, the
-low fixture fires only `PMG_AI_SPAM_LOW` at 1.0, the ham and malformed-reply
+API call or log line, the spam fixture fires only `PMG_AI_SPAM_HIGH` at 5.0, the
+low fixture fires only `PMG_AI_SPAM_LOW` at 2.0, the ham and malformed-reply
 fixtures fire nothing, one message costs exactly one API call, a missing config
 fails open as `missing_file` with zero traffic, a `pmg-scores.cf` override wins
 because the shipped file loads first, an open circuit refuses the sixth message

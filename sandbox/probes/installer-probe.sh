@@ -251,9 +251,9 @@ cat >"$SOURCE_DIR/etc/10-pmg-ai-classifier.cf" <<'STUB'
 loadplugin PMG::AIClassifier
 
 header PMG_AI_SPAM_LOW Subject =~ /^$/
-score PMG_AI_SPAM_LOW 1.0
+score PMG_AI_SPAM_LOW 2.0
 header PMG_AI_SPAM_HIGH Subject =~ /^$/
-score PMG_AI_SPAM_HIGH 4.0
+score PMG_AI_SPAM_HIGH 5.0
 STUB
 cp "$REPO_ROOT/etc/config.json.example" "$SOURCE_DIR/etc/config.json.example"
 cp "$REPO_ROOT/etc/logrotate.d/pmg-ai-classifier" "$SOURCE_DIR/etc/logrotate.d/pmg-ai-classifier"

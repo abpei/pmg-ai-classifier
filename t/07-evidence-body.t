@@ -19,18 +19,18 @@ use TestHelper qw(make_temp_dir write_config read_fixture);
 my $big = 'a' x 200_000;
 my $huge = PMG::AIClassifier::Evidence->new(message => "Subject: big\nFrom: a\@example.invalid\n\n$big\n");
 is($huge->body_chars_total, 200_000, 'the normalized body length is reported before the cap');
-is(length $huge->body_excerpt, 6000, 'the excerpt is exactly 6000 characters by default');
+is(length $huge->body_excerpt, 3000, 'the excerpt is exactly 3000 characters by default');
 is($huge->body_truncated, 1, 'a cut body is flagged as truncated');
-like($huge->payload, qr/^chars: 200000, included: 6000$/m, 'the body meta line reports both lengths');
+like($huge->payload, qr/^chars: 200000, included: 3000$/m, 'the body meta line reports both lengths');
 cmp_ok($huge->payload_chars, '<=', 12000, 'the payload honours the hard cap');
 unlike($huge->body_excerpt, qr/\.\.\./, 'the excerpt itself carries no truncation marker');
 
 # The cap boundary is exact in both directions.
-my $exact = PMG::AIClassifier::Evidence->new(message => 'Subject: s' . "\n\n" . ('b' x 6000));
-is(length $exact->body_excerpt, 6000, 'a body of exactly the cap is included whole');
+my $exact = PMG::AIClassifier::Evidence->new(message => 'Subject: s' . "\n\n" . ('b' x 3000));
+is(length $exact->body_excerpt, 3000, 'a body of exactly the cap is included whole');
 is($exact->body_truncated, 0, 'a body of exactly the cap is not truncated');
-my $under = PMG::AIClassifier::Evidence->new(message => 'Subject: s' . "\n\n" . ('b' x 5999));
-is(length $under->body_excerpt, 5999, 'a body below the cap is included whole');
+my $under = PMG::AIClassifier::Evidence->new(message => 'Subject: s' . "\n\n" . ('b' x 2999));
+is(length $under->body_excerpt, 2999, 'a body below the cap is included whole');
 is($under->body_truncated, 0, 'a body below the cap is not truncated');
 
 # The cap follows the configured budget.

@@ -1,7 +1,7 @@
 #!/usr/bin/perl
 # Regenerates tests/fixtures/mail/oversized-body.eml deterministically. The fixture is checked in;
 # this script exists so the long body can be reproduced or resized without hand editing, and it
-# keeps the tail token beyond the 6000 character excerpt cap and inside the 12000 payload cap.
+# keeps the tail token beyond the 3000 character excerpt cap and inside the 12000 payload cap.
 
 use strict;
 use warnings;

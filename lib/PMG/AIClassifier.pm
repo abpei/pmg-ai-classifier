@@ -394,9 +394,9 @@ PMG::AIClassifier - SpamAssassin plugin that scores a message with an AI classif
     loadplugin PMG::AIClassifier
 
     header PMG_AI_SPAM_LOW  eval:check_pmg_ai_spam_low()
-    score  PMG_AI_SPAM_LOW  1.0
+    score  PMG_AI_SPAM_LOW  2.0
     header PMG_AI_SPAM_HIGH eval:check_pmg_ai_spam_high()
-    score  PMG_AI_SPAM_HIGH 4.0
+    score  PMG_AI_SPAM_HIGH 5.0
 
 =head1 DESCRIPTION
 

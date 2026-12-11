@@ -61,8 +61,8 @@ existing rule evaluation, scoring and PMG handling do the rest.
 
 | Symbol | Default score | Fires when |
 |---|---|---|
-| `PMG_AI_SPAM_HIGH` | 4.0 | probability at or above `high_threshold` |
-| `PMG_AI_SPAM_LOW` | 1.0 | probability at or above `low_threshold` and below `high_threshold` |
+| `PMG_AI_SPAM_HIGH` | 5.0 | probability at or above `high_threshold` |
+| `PMG_AI_SPAM_LOW` | 2.0 | probability at or above `low_threshold` and below `high_threshold` |
 | none | n/a | probability below `low_threshold`, or any failure |
 
 Exactly one symbol can fire for a message. There is no third symbol, no symbol
@@ -280,7 +280,7 @@ falls back to the default in the table.
 | `low_threshold` | `0.70` | Probability at or above which `PMG_AI_SPAM_LOW` fires. Number from 0 to 1. Must not exceed `high_threshold`. |
 | `high_threshold` | `0.90` | Probability at or above which `PMG_AI_SPAM_HIGH` fires instead. Number from 0 to 1. |
 | `include_body` | `false` | When `true`, the full message body is included in the payload (up to the payload cap) instead of the excerpt. This sends the full body off the host. Boolean. |
-| `max_body_chars` | `6000` | Body excerpt length in characters when `include_body` is false. Positive integer. |
+| `max_body_chars` | `3000` | Body excerpt length in characters when `include_body` is false. Positive integer. |
 | `max_header_chars` | `200` | Per header value cap in characters. Positive integer. |
 | `log_path` | `/var/log/pmg-ai-classifier.log` | Classification log file. The installer creates it and enforces its ownership. |
 

@@ -32,7 +32,7 @@ my %DEFAULTS = (
     'low_threshold'     => 0.70,
     'high_threshold'    => 0.90,
     'include_body'      => 0,
-    'max_body_chars'    => 6000,
+    'max_body_chars'    => 3000,
     'max_header_chars'  => 200,
     'log_path'          => '/var/log/pmg-ai-classifier.log',
 );
@@ -593,7 +593,7 @@ Optional, with the default shown:
 
 =item C<include_body> - false (C<true> sends the full message body off the host)
 
-=item C<max_body_chars> - 6000
+=item C<max_body_chars> - 3000
 
 =item C<max_header_chars> - 200
 

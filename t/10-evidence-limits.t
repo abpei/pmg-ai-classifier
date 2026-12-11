@@ -108,7 +108,7 @@ my $unconfigured = PMG::AIClassifier::Evidence->new(
 );
 is($unconfigured->error, 'missing_file', 'an unusable config surfaces its own error category');
 like($unconfigured->error_detail, qr/config error: missing_file/, 'the detail names the config failure');
-is($unconfigured->max_body_chars, 6000, 'an unusable config falls back to the documented default');
+is($unconfigured->max_body_chars, 3000, 'an unusable config falls back to the documented default');
 is(length $unconfigured->body_excerpt, 100, 'the payload is still built with default budgets');
 
 # A plain hashref is accepted as a budget source.

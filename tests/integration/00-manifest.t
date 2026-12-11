@@ -204,18 +204,18 @@ for my $relative (grep { defined } @mail_files) {
 is_deeply(\@bad_mail, [], 'every mail fixture is tagged, purposeful and carries a Message-ID');
 
 # The oversized cases must really be oversized, and the tail token must sit beyond the default
-# 6000 character excerpt so the include_body toggle is observable.
+# 3000 character excerpt so the include_body toggle is observable.
 my @oversized_gap;
 for my $case (@{$cases}) {
     next unless ref $case eq 'HASH' && ref $case->{'request'} eq 'HASH';
     my $mail_text = read_text(fixture_path($case->{'mail'}));
     my ($body) = split /\r?\n\r?\n/, $mail_text, 2;
     my $length = length $mail_text;
-    push @oversized_gap, "$case->{'id'} size" if $length < 6000;
+    push @oversized_gap, "$case->{'id'} size" if $length < 3000;
     for my $token (@{ ref $case->{'request'}{'contains'} eq 'ARRAY' ? $case->{'request'}{'contains'} : [] }) {
         my $offset = index($mail_text, $token);
         push @oversized_gap, "$case->{'id'} $token offset"
-            if $offset < 6000 || $offset > 11000;
+            if $offset < 3000 || $offset > 11000;
     }
 }
 is_deeply(\@oversized_gap, [], 'the oversized cases place their tail token past the excerpt cap');

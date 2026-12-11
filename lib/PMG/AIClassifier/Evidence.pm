@@ -1361,7 +1361,7 @@ read it, but it never reaches the model.
     - invoice.pdf (application/pdf, 24512 bytes)
     - photo.jpg (image/jpeg, 8192 bytes)
     == body ==
-    chars: 250000, included: 6000
+    chars: 250000, included: 3000
     <body text>
 
 Ordering is fixed and content independent of the clock, so the same message always
@@ -1377,7 +1377,7 @@ for URL extraction). Control characters, overlong whitespace runs and bidirectio
 override characters are removed.
 
 With C<include_body> false, the body in the payload is capped at C<max_body_chars>
-characters (default 6000) exactly, with no marker inside the text; the C<chars:> line
+characters (default 3000) exactly, with no marker inside the text; the C<chars:> line
 before it reports the full length and the included length. With C<include_body> true the
 whole body is included as far as the hard payload cap allows. Operators must understand
 that enabling it sends the full body off the host.
@@ -1388,7 +1388,7 @@ that enabling it sends the full body off the host.
 
 =item C<max_header_chars> (default 200) - per header value, exactly.
 
-=item C<max_body_chars> (default 6000) - the body cap when C<include_body> is false.
+=item C<max_body_chars> (default 3000) - the body cap when C<include_body> is false.
 
 =item C<max_payload_chars> (default 12000) - hard cap on the whole payload. The body
 budget is computed from what the other sections leave, so a long header block or a URL

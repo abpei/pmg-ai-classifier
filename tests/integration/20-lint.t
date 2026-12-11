@@ -59,8 +59,8 @@ is_deeply(
     'the rules file declares exactly the two frozen symbols',
 );
 like($installed_cf, qr/^loadplugin\s+PMG::AIClassifier\s*$/m, 'the rules file loads the plugin');
-like($installed_cf, qr/^score\s+PMG_AI_SPAM_LOW\s+1\.0\s*$/m, 'the low default score is 1.0');
-like($installed_cf, qr/^score\s+PMG_AI_SPAM_HIGH\s+4\.0\s*$/m, 'the high default score is 4.0');
+like($installed_cf, qr/^score\s+PMG_AI_SPAM_LOW\s+2\.0\s*$/m, 'the low default score is 2.0');
+like($installed_cf, qr/^score\s+PMG_AI_SPAM_HIGH\s+5\.0\s*$/m, 'the high default score is 5.0');
 unlike($installed_cf, qr/PMG_AI_SPAM_(?:MED|HAM|BOOST)\b/, 'the rules file declares no forbidden symbol');
 like($installed_cf, qr/load order/i, 'the rules file documents the load order reasoning');
 

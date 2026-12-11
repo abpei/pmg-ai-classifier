@@ -110,13 +110,12 @@ still failing; look for `auth_error` or `unavailable` lines around them.
 
 `timeout_seconds` is an LWP inactivity limit, not a wall clock cap. The built-in
 default is 8 seconds; it was raised from 5 after live latency evidence, where
-one of twelve calls with `qwen/qwen4-35b-a3b` on the 6000 character body
-reached 5102 ms against the 5 second limit. The default is defined once in
-`Config.pm` and the client reads it from `Config->defaults`, so there is a
-single Perl source for this value. A server
-that trickles bytes can keep a request alive longer than the configured value,
-and a server that stalls after sending response headers can produce a response
-that still reports HTTP 200 with a truncated body. For that reason:
+one of twelve calls with `qwen/qwen4-35b-a3b` reached 5102 ms against the 5
+second limit. The default is defined once in `Config.pm` and the client reads
+it from `Config->defaults`, so there is a single Perl source for this value. A
+server that trickles bytes can keep a request alive longer than the configured
+value, and a server that stalls after sending response headers can produce a
+response that still reports HTTP 200 with a truncated body. For that reason:
 
 - Every log line carries `latency_ms`, the measured wall clock duration of the
   call. That number, not the configured timeout, is the truth about how long

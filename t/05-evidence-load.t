@@ -20,7 +20,7 @@ is_deeply(
     $defaults,
     {
         include_body       => 0,
-        max_body_chars     => 6000,
+        max_body_chars     => 3000,
         max_header_chars   => 200,
         max_payload_chars  => 12000,
         max_urls           => 20,
@@ -103,7 +103,7 @@ my $bogus = PMG::AIClassifier::Evidence->new(
     max_payload_chars => 0,
     max_urls          => undef,
 );
-is($bogus->max_body_chars, 6000, 'a non numeric body budget falls back to the default');
+is($bogus->max_body_chars, 3000, 'a non numeric body budget falls back to the default');
 is($bogus->max_header_chars, 200, 'a negative header budget falls back to the default');
 is($bogus->max_payload_chars, 12000, 'a zero payload cap falls back to the default');
 

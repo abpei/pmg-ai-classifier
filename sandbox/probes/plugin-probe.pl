@@ -497,7 +497,7 @@ section('P1f plugin probe: symbol selection');
     my $scores = status_symbols($output);
     my $high = effective_score($output, 'PMG_AI_SPAM_HIGH');
     check($rc == 0, 'spam fixture exit 0');
-    check(defined $high && $high eq '4.0', 'spam fires PMG_AI_SPAM_HIGH at 4.0',
+    check(defined $high && $high eq '5.0', 'spam fires PMG_AI_SPAM_HIGH at 5.0',
         'score=' . ($high // '<none>'));
     check(!defined effective_score($output, 'PMG_AI_SPAM_LOW'), 'spam does not fire PMG_AI_SPAM_LOW');
     check($scores->{'PMG_AI_SPAM_HIGH'} && !$scores->{'PMG_AI_SPAM_LOW'},
@@ -525,7 +525,7 @@ section('P1f plugin probe: symbol selection');
 {
     my ($rc, $output) = run_fixture('low.eml');
     check($rc == 0, 'low fixture exit 0');
-    check(effective_score($output, 'PMG_AI_SPAM_LOW') eq '1.0', 'low fixture fires PMG_AI_SPAM_LOW at 1.0',
+    check(effective_score($output, 'PMG_AI_SPAM_LOW') eq '2.0', 'low fixture fires PMG_AI_SPAM_LOW at 2.0',
         'score=' . (effective_score($output, 'PMG_AI_SPAM_LOW') // '<none>'));
     check(!defined effective_score($output, 'PMG_AI_SPAM_HIGH'), 'low fixture does not fire PMG_AI_SPAM_HIGH');
 }
@@ -581,7 +581,7 @@ section('P1f plugin probe: GUI score override precedence');
 
     my ($rc, $output) = run_cli('-L', '-D', '--debug=config', '-t', "$FIXTURES/spam.eml");
     my $high = effective_score($output, 'PMG_AI_SPAM_HIGH');
-    check(defined $high && $high eq '3.5', 'custom high score 3.5 wins over the 4.0 default', 'score=' . ($high // '<none>'));
+    check(defined $high && $high eq '3.5', 'custom high score 3.5 wins over the 5.0 default', 'score=' . ($high // '<none>'));
 
     my $paths = read_order($output);
     my $plugin_index = order_index($paths, '/10-pmg-ai-classifier.cf');
@@ -594,14 +594,14 @@ section('P1f plugin probe: GUI score override precedence');
 
     my ($low_rc, $low_output) = run_fixture('low.eml');
     my $low = effective_score($low_output, 'PMG_AI_SPAM_LOW');
-    check($low_rc == 0 && defined $low && $low eq '2.5', 'custom low score 2.5 wins over the 1.0 default',
+    check($low_rc == 0 && defined $low && $low eq '2.5', 'custom low score 2.5 wins over the 2.0 default',
         'score=' . ($low // '<none>'));
 
     unlink $GUI_RULES or die "cannot remove $GUI_RULES: $!\n";
     my ($default_rc, $default_output) = run_fixture('spam.eml');
     my $default_high = effective_score($default_output, 'PMG_AI_SPAM_HIGH');
-    check($default_rc == 0 && defined $default_high && $default_high eq '4.0',
-        'default 4.0 applies again once the custom score file is gone', 'score=' . ($default_high // '<none>'));
+    check($default_rc == 0 && defined $default_high && $default_high eq '5.0',
+        'default 5.0 applies again once the custom score file is gone', 'score=' . ($default_high // '<none>'));
 }
 
 section('P1f plugin probe: open circuit fails open without traffic');
@@ -691,8 +691,8 @@ section('P1f plugin probe: rules file contents');
     check(scalar(@symbols) == 2 && $symbols[0] eq 'PMG_AI_SPAM_HIGH' && $symbols[1] eq 'PMG_AI_SPAM_LOW',
         'the rules file declares exactly the two symbols', join(',', @symbols));
     check($cf =~ /^loadplugin PMG::AIClassifier$/m, 'the rules file loads the plugin');
-    check($cf =~ /^score\s+PMG_AI_SPAM_LOW\s+1\.0$/m, 'the low default score is 1.0');
-    check($cf =~ /^score\s+PMG_AI_SPAM_HIGH\s+4\.0$/m, 'the high default score is 4.0');
+    check($cf =~ /^score\s+PMG_AI_SPAM_LOW\s+2\.0$/m, 'the low default score is 2.0');
+    check($cf =~ /^score\s+PMG_AI_SPAM_HIGH\s+5\.0$/m, 'the high default score is 5.0');
     check($cf =~ /load order/i, 'the rules file documents the load order reasoning');
     check($cf !~ /PMG_AI_SPAM_(?:MED|HAM|BOOST)\b/, 'no MED, HAM or boost symbol is declared');
 

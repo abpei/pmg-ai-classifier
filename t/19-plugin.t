@@ -98,7 +98,7 @@ my $HIGH = 'PMG_AI_SPAM_HIGH';
             'log_path'        => undef,
             'api_key'         => 'sk-unit-test-0123456789',
             'include_body'    => 0,
-            'max_body_chars'  => 6000,
+            'max_body_chars'  => 3000,
             'max_header_chars' => 2000,
             %args,
         }, $class;
