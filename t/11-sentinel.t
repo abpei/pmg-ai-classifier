@@ -178,6 +178,39 @@ for my $odd (['array ref', [1, 2, 3]], ['hash ref', { content => 'SPAM_PROBABILI
 # A reply that is a number or a boolean still parses as text without dying.
 ok(eval { parse_reply(0.95)->is_ok; 1 }, 'a numeric reply is stringified safely');
 
+# Explanation extraction: reply prose minus the winning sentinel line, with no parse changes.
+my $dedicated = parse_reply("The sender is a parcel lure with a payment deadline.\nSPAM_PROBABILITY: 0.97\n");
+is(
+    $dedicated->explanation,
+    'The sender is a parcel lure with a payment deadline.',
+    'explanation removes a dedicated sentinel line and trims trailing whitespace',
+);
+my $multiline = parse_reply("First signal line.\nSecond signal line.\n\nSPAM_PROBABILITY: 0.40\n");
+is(
+    $multiline->explanation,
+    "First signal line.\nSecond signal line.",
+    'a multi-line explanation keeps its prose and drops only the sentinel line',
+);
+my $inline = parse_reply('The sender is automated. SPAM_PROBABILITY: 0.80');
+is(
+    $inline->explanation,
+    'The sender is automated.',
+    'explanation removes only the matched label and number when the sentinel is inline',
+);
+unlike($inline->explanation, qr/SPAM_PROBABILITY/, 'the inline sentinel label is removed');
+my $winning = parse_reply($three_lines);
+unlike($winning->explanation, qr/0\.25/, 'explanation omits the winning sentinel line');
+is($winning->probability, 0.25, 'explanation extraction does not alter the last-match-wins verdict');
+is(parse_reply('nothing useful')->explanation, undef, 'a parse failure has no explanation');
+is(parse_reply('')->explanation, undef, 'an empty reply has no explanation');
+my $json_explanation = parse_reply("Summary: bulk advertisement.\n{\"probability\": 0.91, \"label\": \"bulk\"}\n\n");
+is(
+    $json_explanation->explanation,
+    "Summary: bulk advertisement.\n{\"probability\": 0.91, \"label\": \"bulk\"}",
+    'the legacy JSON path keeps the reply text with trailing whitespace trimmed',
+);
+is($json_explanation->probability, 0.91, 'the legacy JSON verdict is unchanged by explanation extraction');
+
 # Log rendering: one safe line, no newlines, no body echo beyond the matched excerpt.
 my $rendered = parse_reply("Reasoning here.\nSPAM_PROBABILITY: 0.75\n")->to_string;
 like($rendered, qr/^PMG::AIClassifier::Sentinel status=ok probability=0\.75 source=sentinel/, 'ok rendering is stable');

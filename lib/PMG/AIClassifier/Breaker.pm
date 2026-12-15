@@ -64,6 +64,9 @@ sub response_chars { return 0 }
 # No sentinel excerpt exists for a refused call.
 sub matched_text { return undef }
 
+# No explanation exists for a refused call; the reasoning field is never read.
+sub explanation { return undef }
+
 # A breaker result never represents a transport attempt, so it can never count as a failed call.
 sub transport_attempted { return 0 }
 
@@ -629,7 +632,8 @@ Read-only state for logging and tests. The string overload renders the one line 
 
 A refused or locally failed call returns a L<PMG::AIClassifier::Breaker::Result>. It carries the
 same accessors as L<PMG::AIClassifier::Client::Result> (C<ok>, C<probability>, C<error>,
-C<error_detail>, C<latency_ms>, C<http_status>, C<transport_attempted>, C<to_string>), so a caller
+C<error_detail>, C<latency_ms>, C<http_status>, C<matched_text>, C<explanation>,
+C<transport_attempted>, C<to_string>), so a caller
 can handle every outcome the same way. C<is_circuit_open> is true only for a refused call, and
 C<transport_attempted> is always false because no request was sent.
 

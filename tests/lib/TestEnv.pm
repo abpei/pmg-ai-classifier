@@ -244,7 +244,8 @@ sub status_symbols {
     return \%symbols;
 }
 
-# Reads the classifier log and returns the parsed key=value fields of every line.
+# Reads the classifier log and returns the parsed key=value fields of every line. The fixed field
+# order is parsed from the start so an explanation containing spaces stays one field.
 sub log_records {
     my ($path) = @_;
 
@@ -253,9 +254,22 @@ sub log_records {
 
     for my $line (split /\n/, $text) {
         next unless length $line;
-        my %field;
-        $field{$1} = $2 while $line =~ /\b([a-z_]+)=(\S+)/g;
-        $field{'line'} = $line;
+        my %field = ('line' => $line);
+
+        if ($line =~ /\A(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z) message_id=(\S+) verdict=(\S+)(?: probability=(\S+))? latency_ms=(\S+)(?: error=(\S+))?(?: explanation=(.*))?\z/s) {
+            $field{'timestamp'}   = $1;
+            $field{'message_id'}  = $2;
+            $field{'verdict'}     = $3;
+            $field{'probability'} = $4 if defined $4;
+            $field{'latency_ms'}  = $5;
+            $field{'error'}       = $6 if defined $6;
+            $field{'explanation'} = $7 if defined $7;
+        }
+        else {
+            $field{$1} = $2 while $line =~ /\b([a-z_]+)=(\S+)/g;
+            $field{'explanation'} = $1 if $line =~ /(?:^| )explanation=(.*)\z/s;
+        }
+
         push @records, \%field;
     }
 

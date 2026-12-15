@@ -29,6 +29,9 @@ our $DEFAULT_MAX_MESSAGE_ID_CHARS = 24;
 # Hard cap on one log line, so no field can flood the log even if a caller passes something odd.
 our $DEFAULT_MAX_LINE_BYTES = 512;
 
+# Hard cap on the opt-in explanation field after sanitization, so model output cannot flood a line.
+our $DEFAULT_MAX_EXPLANATION_CHARS = 350;
+
 # Documented defaults for the two score thresholds, used when no configuration object is supplied.
 our $DEFAULT_LOW_THRESHOLD  = $CONFIG_DEFAULTS->{'low_threshold'};
 our $DEFAULT_HIGH_THRESHOLD = $CONFIG_DEFAULTS->{'high_threshold'};
@@ -125,7 +128,7 @@ sub last_line {
 
 # Renders a log line without writing it. This is the single formatting path, so tests and the
 # writer cannot drift. Arguments: message_id, verdict, probability, latency_ms, error,
-# timestamp (epoch seconds), secret.
+# timestamp (epoch seconds), secret, explanation, log_explanation, config.
 sub format_line {
     my ($self, %args) = @_;
 
@@ -136,6 +139,11 @@ sub format_line {
     my $verdict = _normalize_verdict($args{'verdict'});
     my $id      = sanitize_message_id($args{'message_id'}, $self->{'max_message_id_chars'});
     my $latency = _normalize_latency($args{'latency_ms'});
+
+    my $config = defined $args{'config'} ? $args{'config'} : $self->{'config'};
+    my $show_explanation = defined $args{'log_explanation'}
+        ? ((!ref $args{'log_explanation'} && $args{'log_explanation'}) ? 1 : 0)
+        : _config_log_explanation($config);
 
     my @parts = (
         $timestamp,
@@ -154,6 +162,12 @@ sub format_line {
     # The error category is meaningful only on a fail-open line.
     if ($verdict eq 'fail_open') {
         push @parts, 'error=' . _normalize_category($args{'error'});
+    }
+
+    # The explanation field is appended only when the operator opted in; otherwise the line shape
+    # is byte-identical to the frozen default. An empty or missing explanation becomes a dash.
+    if ($show_explanation) {
+        push @parts, 'explanation=' . sanitize_explanation($args{'explanation'});
     }
 
     my $line = join(' ', @parts);
@@ -217,6 +231,15 @@ sub record {
     my $secret = $args{'secret'};
     $secret = _config_api_key($config) if !defined $secret;
 
+    my $log_explanation = _config_log_explanation($config);
+    my $explanation;
+    if ($log_explanation) {
+        # Only the explanation accessor is read; the separate reasoning field is never touched.
+        $explanation = eval {
+            defined $result && ref $result && $result->can('explanation') ? $result->explanation : undef
+        };
+    }
+
     my ($low, $high) = _thresholds($config);
 
     my $verdict     = defined $args{'verdict'} ? _normalize_verdict($args{'verdict'}) : undef;
@@ -266,13 +289,15 @@ sub record {
     }
 
     return $self->log_classification(
-        'message_id'  => $args{'message_id'},
-        'verdict'     => $verdict,
-        'probability' => $probability,
-        'latency_ms'  => $latency,
-        'error'       => $error,
-        'timestamp'   => $args{'timestamp'},
-        'secret'      => $secret,
+        'message_id'       => $args{'message_id'},
+        'verdict'          => $verdict,
+        'probability'      => $probability,
+        'latency_ms'       => $latency,
+        'error'            => $error,
+        'timestamp'        => $args{'timestamp'},
+        'secret'           => $secret,
+        'explanation'      => $explanation,
+        'log_explanation'  => $log_explanation,
     );
 }
 
@@ -297,6 +322,38 @@ sub sanitize_message_id {
     $text =~ s/>+\z//;
 
     $text = substr($text, 0, $max) if length($text) > $max;
+
+    return length($text) ? $text : '-';
+}
+
+# Sanitizes attacker-influenced explanation text for one log field: newlines, carriage returns,
+# controls and other non-printable characters become single spaces, surrounding whitespace is
+# trimmed, the result is capped at 350 characters, and an empty result becomes a dash.
+sub sanitize_explanation {
+    my ($raw, $max) = @_;
+
+    $max = _bounded_int($max, 1, 10000) // $DEFAULT_MAX_EXPLANATION_CHARS;
+
+    return '-' unless defined $raw && !ref $raw;
+
+    my $text = "$raw";
+
+    # Replace C0, C1 and DEL controls (including CR, LF and tab), line separators and every other
+    # Unicode non-printable character with a single space per run.
+    $text =~ s/[\x00-\x1f\x7f-\x9f]+/ /g;
+    $text =~ s/[\x{2028}\x{2029}]+/ /g;
+    $text =~ s/\p{C}+/ /g;
+
+    # Collapse all remaining whitespace runs and trim both ends so the field stays tidy.
+    $text =~ s/\s+/ /g;
+    $text =~ s/\A //;
+    $text =~ s/ \z//;
+
+    # Cap after sanitization so a hostile reply cannot flood the log line.
+    if (length($text) > $max) {
+        $text = substr($text, 0, $max);
+        $text =~ s/\s+\z//;
+    }
 
     return length($text) ? $text : '-';
 }
@@ -512,6 +569,19 @@ sub _config_api_key {
     return $key;
 }
 
+# Returns true only when the config object explicitly enables explanation logging; an absent
+# option or a missing accessor is treated as false so the default line shape is preserved.
+sub _config_log_explanation {
+    my ($config) = @_;
+
+    return 0 unless defined $config && ref $config;
+
+    my $value = eval { $config->can('log_explanation') ? $config->log_explanation : undef };
+    return 0 unless defined $value && !ref $value;
+
+    return $value ? 1 : 0;
+}
+
 # Redacts the configured secret and anything shaped like a bearer credential from a line.
 sub _redact {
     my ($text, $secret) = @_;
@@ -597,6 +667,17 @@ and is the measured wall clock duration of the API call, which matters because t
 an inactivity limit rather than a wall clock cap. C<error> is present only on a C<fail_open> line
 and is one of the documented categories, or C<unknown> for an unexpected value.
 
+When the operator opts in with C<log_explanation>, one trailing field is appended:
+
+    [explanation=<text>]
+
+The text is the model reply with the sentinel line removed and trailing whitespace trimmed. It is
+sanitized before writing: newlines, carriage returns, C0/C1 controls, DEL and other non-printable
+characters are replaced by single spaces, surrounding whitespace is trimmed, and the result is
+capped at 350 characters. An empty or missing explanation is rendered as C<->. When the option is
+absent or false, the field is not written and the line shape is unchanged from the frozen default.
+The separate reasoning field is never read or logged.
+
 The Message-ID is sanitized and truncated to about 24 characters. Sanitization keeps printable
 ASCII only, so CR, LF, tab, NUL, ESC, DEL and any non-ASCII byte are removed and a header value
 cannot forge a second log line; the surrounding angle brackets are removed and the remaining text
@@ -605,12 +686,13 @@ match against the PMG tracking centre.
 
 =head2 Privacy
 
-The logger accepts no payload, header or reply field at all. It records only the fields listed
-above, never a message body, never a header, never the model reply and never the API key. When a
-config object is supplied, its API key is read solely so an exact occurrence can be replaced with
-C<[redacted]>; anything shaped like a provider credential is redacted as well. Error categories
-outside the documented set become C<unknown>, which keeps an accidentally passed credential from
-being written.
+By default the logger accepts no payload, header or reply field at all. It records only the fields
+listed above, never a message body, never a header, never the full model reply and never the API
+key. When a config object is supplied, its API key is read solely so an exact occurrence can be
+replaced with C<[redacted]>; anything shaped like a provider credential is redacted as well.
+Error categories outside the documented set become C<unknown>, which keeps an accidentally passed
+credential from being written. The only reply-derived value is the opt-in C<explanation> field,
+which is sanitized and capped as described above; the separate reasoning field is never read.
 
 =head2 Best-effort writing
 
@@ -638,7 +720,9 @@ C<max_message_id_chars> defaults to 24 and C<max_line_bytes> to 512.
 =item C<format_line(%args)>
 
 Formats one line without writing it. Arguments: C<message_id>, C<verdict>, C<probability>,
-C<latency_ms>, C<error>, C<timestamp> and C<secret>. Always ends with exactly one newline.
+C<latency_ms>, C<error>, C<timestamp>, C<secret>, C<explanation>, C<log_explanation> and
+C<config>. C<log_explanation> overrides the configuration option for this call. Always ends with
+exactly one newline.
 
 =item C<log_classification(%args)>
 
@@ -650,7 +734,9 @@ Derives the fields from a client or breaker result object and writes the line. A
 result becomes C<high>, C<low> or C<clean> using the thresholds from C<config> (defaults 0.70 and
 0.90); a failed result becomes C<fail_open> with its error category. C<verdict>, C<probability>,
 C<latency_ms> and C<error> may be passed to override derivation. A missing result means the
-classification failed before any call.
+classification failed before any call. When the configuration enables C<log_explanation>, the
+result's C<explanation> accessor is read and appended after sanitization; no other reply field is
+consulted.
 
 =item C<verdict_for(probability =E<gt> ...)>
 
@@ -672,6 +758,12 @@ Diagnostics. The counters and the last error let a status check or a test see si
 
 The sanitization and truncation rule as a plain function, exposed for tests and callers that want
 the identifier before writing.
+
+=item C<PMG::AIClassifier::Logger::sanitize_explanation($raw, $max_chars)>
+
+The explanation sanitization and truncation rule as a plain function. Control and non-printable
+characters become single spaces, surrounding whitespace is trimmed, the default cap is 350
+characters, and an empty or non-scalar value becomes C<->.
 
 =back
 

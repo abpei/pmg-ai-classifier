@@ -84,6 +84,12 @@ ok($result->ok, 'sentinel reply is a success');
 is($result->probability, 0.94, 'sentinel probability is parsed');
 is($result->source, 'sentinel', 'sentinel is the verdict source');
 like($result->matched_text, qr/0\.94/, 'the matched excerpt is kept for diagnostics');
+is(
+    $result->explanation,
+    'The message asks the reader to confirm a password on a lookalike domain, and the link target does not match the display text.',
+    'the reply text before the sentinel line is retained as the explanation',
+);
+unlike($result->explanation, qr/SPAM_PROBABILITY/, 'the sentinel line is removed from the explanation');
 is($result->error, undef, 'a success carries no error category');
 is($result->error_detail, undef, 'a success carries no error detail');
 is($result->http_status, 200, 'the HTTP status is recorded');
@@ -107,6 +113,40 @@ my ($legacy) = classify_fixture('success-json-only.json');
 ok($legacy->ok, 'a JSON only reply is a success');
 is($legacy->probability, 0.88, 'the JSON probability is parsed');
 is($legacy->source, 'json', 'the JSON source is recorded');
+is($legacy->explanation, '{"probability": 0.88}', 'the legacy JSON explanation is the reply text');
+
+# A separate reasoning field in the provider message is never read or surfaced.
+{
+    my $reasoning_marker = 'REASONING-MARKER-2135';
+    my $body = $json->encode({
+        'id'      => 'gen-synthetic-reasoning',
+        'object'  => 'chat.completion',
+        'choices' => [{
+            'index' => 0,
+            'message' => {
+                'role'      => 'assistant',
+                'content'   => "The message is a routine note.\nSPAM_PROBABILITY: 0.94",
+                'reasoning' => "$reasoning_marker chain of thought that must stay hidden",
+            },
+            'finish_reason' => 'stop',
+        }],
+    });
+    my $reasoning_agent = ClientMock->new(responder => sub {
+        return ClientMock->response(200, 'OK', $body);
+    });
+    my @reasoning_ticks = (1000.000, 1000.250);
+    my $reasoning_client = PMG::AIClassifier::Client->new(
+        'config'     => build_config(),
+        'user_agent' => $reasoning_agent,
+        'clock'      => sub { return shift @reasoning_ticks; },
+    );
+    my $reasoning_result = $reasoning_client->classify('payload' => '== evidence ==');
+    ok($reasoning_result->ok, 'a reply carrying a reasoning field still parses');
+    is($reasoning_result->probability, 0.94, 'the probability comes from content only');
+    is($reasoning_result->explanation, 'The message is a routine note.', 'the explanation comes from content only');
+    unlike($reasoning_result->explanation, qr/\Q$reasoning_marker\E/, 'the reasoning field is not part of the explanation');
+    unlike($reasoning_result->to_string, qr/\Q$reasoning_marker\E/, 'the reasoning field is never rendered');
+}
 
 # The request shape is frozen: endpoint, headers, model, max_tokens and two messages, nothing else.
 my $request = $agent->last_request;

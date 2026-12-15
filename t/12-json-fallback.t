@@ -110,5 +110,11 @@ is($diagnostic->matched_text, '"probability": 88', 'matched excerpt is the JSON 
 like($diagnostic->to_string, qr/source=json/, 'rendering names the JSON source');
 like($diagnostic->to_string, qr/raw=88/, 'rendering carries the raw value');
 unlike($diagnostic->to_string, qr/Verdict follows/, 'rendering does not echo the reply body');
+is(
+    $diagnostic->explanation,
+    "Verdict follows.\n{\"probability\": 88}",
+    'the legacy JSON explanation is the trimmed reply text',
+);
+is($diagnostic->probability, 0.88, 'the legacy JSON probability is unchanged');
 
 done_testing();

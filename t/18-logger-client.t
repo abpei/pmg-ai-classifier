@@ -59,11 +59,13 @@ sub reply_body {
     my ($content, %args) = @_;
 
     my $finish = exists $args{'finish_reason'} ? $args{'finish_reason'} : 'stop';
+    my $message = { 'role' => 'assistant', 'content' => $content };
+    $message->{'reasoning'} = $args{'reasoning'} if exists $args{'reasoning'};
 
     return $json->encode({
         'choices' => [
             {
-                'message'       => { 'role' => 'assistant', 'content' => $content },
+                'message'       => $message,
                 'finish_reason' => $finish,
             },
         ],
@@ -132,7 +134,10 @@ my ($success, $success_agent) = classify_once(
     'config'  => $config,
     'code'    => 200,
     'message' => 'OK',
-    'body'    => reply_body("The message looks suspicious. $REPLY_MARKER $SECRET\nSPAM_PROBABILITY: 0.94"),
+    'body'    => reply_body(
+        "The message looks suspicious. $REPLY_MARKER $SECRET\nSPAM_PROBABILITY: 0.94",
+        'reasoning' => 'REASONING-DEFAULT-MARKER must never reach the log',
+    ),
 );
 ok($success->ok, 'the client parsed the sentinel reply');
 is($success->probability, 0.94, 'the client produced the expected probability');
@@ -157,7 +162,8 @@ unlike($first_log, qr/\Q$REPLY_MARKER\E/, 'the reply marker never reaches the lo
 unlike($first_log, qr/Invoice 4711/, 'the subject never reaches the log');
 unlike($first_log, qr/x-custom-header/, 'a header name never reaches the log');
 unlike($first_log, qr/SPAM_PROBABILITY/, 'the reply sentinel never reaches the log');
-unlike($first_log, qr/suspicious/i, 'the model explanation never reaches the log');
+unlike($first_log, qr/suspicious/i, 'the model explanation never reaches the log by default');
+unlike($first_log, qr/REASONING-DEFAULT-MARKER/, 'the provider reasoning field never reaches the log');
 like($first_log, qr/\A\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z /, 'the line starts with an ISO 8601 UTC timestamp');
 ok(!-e "$log_path.tmp", 'no temporary file is left behind');
 
@@ -263,6 +269,37 @@ my ($configured_result) = classify_once(
 $from_config->record('message_id' => 'config-path', 'result' => $configured_result);
 is(scalar(log_lines($configured_path)), 1, 'the configured path received the line');
 like((log_lines($configured_path))[0], qr/verdict=clean probability=0\.1200/, 'the clean verdict is logged at the configured path');
+
+# Opt-in explanation logging through a real client result: the sanitized explanation is appended,
+# adversarial newlines stay on one physical line, and the reasoning field is never logged.
+{
+    my $dir  = make_temp_dir();
+    my $path = "$dir/explanation.log";
+    my $enabled = build_config('log_explanation' => JSON::PP::true, 'log_path' => $path);
+    my ($result) = classify_once(
+        'config'  => $enabled,
+        'code'    => 200,
+        'message' => 'OK',
+        'body'    => reply_body(
+            "The message is a clear payment lure.\nFORGED SECOND LINE\r\nSPAM_PROBABILITY: 0.94",
+            'reasoning' => 'REASONING-ENABLED-MARKER must stay out of the log',
+        ),
+    );
+    ok($result->ok, 'the enabled-config classification parsed');
+    is($result->explanation, "The message is a clear payment lure.\nFORGED SECOND LINE", 'the client retains the reply text minus the sentinel');
+    my $enabled_logger = PMG::AIClassifier::Logger->new('config' => $enabled, 'clock' => sub { return 1_796_638_530 });
+    $enabled_logger->record('message_id' => 'expl-enabled', 'result' => $result, 'config' => $enabled);
+    my @enabled_lines = log_lines($path);
+    is(scalar @enabled_lines, 1, 'enabled explanation logging writes one physical line');
+    is(
+        $enabled_lines[0],
+        '2026-12-07T10:15:30Z message_id=expl-enabled verdict=high probability=0.9400 latency_ms=250 explanation=The message is a clear payment lure. FORGED SECOND LINE',
+        'the enabled line appends the sanitized explanation in the frozen format',
+    );
+    unlike($enabled_lines[0], qr/[\x00-\x1f\x7f]/, 'the enabled line contains no control characters');
+    unlike($enabled_lines[0], qr/REASONING-ENABLED-MARKER/, 'the reasoning field never reaches the enabled log line');
+    unlike($enabled_lines[0], qr/SPAM_PROBABILITY/, 'the sentinel line is absent from the logged explanation');
+}
 
 # The runtime identity can append only to a log it is allowed to write, and never dies when it
 # cannot. This is the ownership trap P0 documented: mode 0660 with the runtime group works,

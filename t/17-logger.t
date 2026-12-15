@@ -44,6 +44,12 @@ sub error { return $_[0]->{'error'} }
 # The simulated latency in milliseconds.
 sub latency_ms { return $_[0]->{'latency_ms'} }
 
+# The simulated opt-in explanation, or undef.
+sub explanation { return $_[0]->{'explanation'} }
+
+# Accessing reasoning must fail loudly: the logger is never allowed to read that field.
+sub reasoning { die "the logger must never read the reasoning field\n" }
+
 package main;
 
 # Builds a logger over a temporary file with the fixed clock and an optional real config.
@@ -94,13 +100,14 @@ sub log_lines {
     return grep { length } split /\n/, slurp($path);
 }
 
-# Builds a simulated successful classification result.
+# Builds a simulated successful classification result with optional extra fields.
 sub success_result {
-    my ($probability, $latency) = @_;
+    my ($probability, $latency, %extra) = @_;
     return LoggerTest::Result->new(
         'ok'          => 1,
         'probability' => $probability,
         'latency_ms'  => $latency,
+        %extra,
     );
 }
 
@@ -170,6 +177,52 @@ is(
     'a newline injection cannot introduce whitespace between fields',
 );
 
+# Explanation sanitization: attacker-influenced reply prose must stay one bounded, printable field.
+my %explanation_cases = (
+    'undef becomes a dash'                    => [undef, '-'],
+    'empty becomes a dash'                    => ['', '-'],
+    'whitespace becomes a dash'               => [" \t\r\n ", '-'],
+    'a newline becomes a space'               => ["first line\nsecond line", 'first line second line'],
+    'CRLF becomes a space'                    => ["first\r\nsecond", 'first second'],
+    'newline runs collapse to one space'      => ["first\r\r\n\nsecond", 'first second'],
+    'C0 controls become spaces'               => ["esc\x00\x07\x1bend", 'esc end'],
+    'DEL becomes a space'                     => ["del\x7fend", 'del end'],
+    'C1 controls become spaces'               => ["a\x{80}\x{9b}b", 'a b'],
+    'Unicode line separators become spaces'   => ["a\x{2028}b\x{2029}c", 'a b c'],
+    'format controls become spaces'           => ["a\x{200b}b", 'a b'],
+    'surrounding whitespace is trimmed'       => ["  padded text  ", 'padded text'],
+    'printable non-ASCII is preserved'        => ["caf\x{e9} note", "caf\x{e9} note"],
+    'a reference becomes a dash'              => [[], '-'],
+);
+
+for my $label (sort keys %explanation_cases) {
+    my ($input, $expected) = @{ $explanation_cases{$label} };
+    is(
+        PMG::AIClassifier::Logger::sanitize_explanation($input),
+        $expected,
+        "explanation sanitization: $label",
+    );
+}
+
+# The explanation cap is 350 characters by default and can be overridden for tests.
+my $exact_explanation = 'a' x 350;
+is(
+    PMG::AIClassifier::Logger::sanitize_explanation($exact_explanation),
+    $exact_explanation,
+    'an explanation of exactly 350 characters is unchanged',
+);
+my $long_explanation = PMG::AIClassifier::Logger::sanitize_explanation('b' x 400);
+is(length($long_explanation), 350, 'an explanation beyond 350 characters is capped at 350');
+is($long_explanation, 'b' x 350, 'the cap keeps the leading 350 characters');
+my $wrapped_explanation = PMG::AIClassifier::Logger::sanitize_explanation(('word ' x 100));
+cmp_ok(length($wrapped_explanation), '<=', 350, 'the cap also bounds multi-word explanations');
+unlike($wrapped_explanation, qr/\s\z/, 'the truncated explanation has no trailing whitespace');
+is(
+    PMG::AIClassifier::Logger::sanitize_explanation('c' x 10, 4),
+    'cccc',
+    'the explanation cap length is configurable',
+);
+
 # Verdict derivation at and around both frozen thresholds.
 my $verdict_logger = logger();
 is($verdict_logger->verdict_for('probability' => 0.95), 'high', '0.95 is high');
@@ -204,6 +257,78 @@ is(
 );
 is(scalar(split /\n/, $high_line), 1, 'a normal line contains no embedded newline');
 like($high_line, qr/\n\z/, 'a normal line ends with exactly one newline');
+
+# The opt-in explanation field is absent by default and byte-identical when disabled.
+my $with_hidden_explanation = $logger->format_line(
+    'message_id'  => '<abc123@example.invalid>',
+    'verdict'     => 'high',
+    'probability' => 0.9412,
+    'latency_ms'  => 250,
+    'timestamp'   => $EPOCH,
+    'explanation' => 'this must not appear',
+);
+is(
+    $with_hidden_explanation,
+    "2026-12-07T10:15:30Z message_id=abc123\@example.invalid verdict=high probability=0.9412 latency_ms=250\n",
+    'a disabled line ignores an explanation argument and keeps the frozen shape',
+);
+unlike($with_hidden_explanation, qr/explanation=/, 'no explanation field is written when disabled');
+
+my $false_config_logger = logger('config' => build_config('log_explanation' => JSON::PP::false));
+is(
+    $false_config_logger->format_line(
+        'message_id'  => 'abc123@example.invalid',
+        'verdict'     => 'high',
+        'probability' => 0.9412,
+        'latency_ms'  => 250,
+        'timestamp'   => $EPOCH,
+        'explanation' => 'hidden by explicit false',
+    ),
+    "2026-12-07T10:15:30Z message_id=abc123\@example.invalid verdict=high probability=0.9412 latency_ms=250\n",
+    'an explicit false config keeps the frozen line shape',
+);
+
+# When enabled, the explanation is appended after sanitization and stays on one physical line.
+my $enabled_logger = logger('config' => build_config('log_explanation' => JSON::PP::true));
+my $adversarial_line = $enabled_logger->format_line(
+    'message_id'  => 'adv1',
+    'verdict'     => 'low',
+    'probability' => 0.86,
+    'latency_ms'  => 7,
+    'timestamp'   => $EPOCH,
+    'explanation' => "Claim one.\nFORGED SECOND LINE\r\n\x00\x1b tail ",
+);
+is(
+    $adversarial_line,
+    "2026-12-07T10:15:30Z message_id=adv1 verdict=low probability=0.8600 latency_ms=7 explanation=Claim one. FORGED SECOND LINE tail\n",
+    'an enabled line carries the sanitized explanation as the trailing field',
+);
+is(scalar(split /\n/, $adversarial_line), 1, 'adversarial explanation content cannot add a physical line');
+my $adversarial_body = $adversarial_line;
+chomp($adversarial_body);
+unlike($adversarial_body, qr/[\x00-\x1f\x7f]/, 'the enabled line contains no control characters');
+unlike($adversarial_line, qr/FORGED SECOND LINE\r?\n/, 'an injection newline is replaced rather than preserved');
+
+# Empty, missing and over-long explanations are bounded and rendered safely.
+like(
+    $enabled_logger->format_line('message_id' => 'e1', 'verdict' => 'clean', 'probability' => 0.1, 'latency_ms' => 1, 'timestamp' => $EPOCH, 'explanation' => ''),
+    qr/ explanation=-\n\z/,
+    'an empty explanation becomes a dash when enabled',
+);
+like(
+    $enabled_logger->format_line('message_id' => 'e2', 'verdict' => 'clean', 'probability' => 0.1, 'latency_ms' => 1, 'timestamp' => $EPOCH),
+    qr/ explanation=-\n\z/,
+    'a missing explanation becomes a dash when enabled',
+);
+my $capped_line = $enabled_logger->format_line(
+    'message_id'  => 'e3',
+    'verdict'     => 'clean',
+    'probability' => 0.1,
+    'latency_ms'  => 1,
+    'timestamp'   => $EPOCH,
+    'explanation' => ('x' x 400),
+);
+like($capped_line, qr/ explanation=x{350}\n\z/, 'an over-long explanation is capped at 350 characters on the line');
 
 # The low and clean shapes carry a probability and no error.
 my $low_line = $logger->format_line('message_id' => 'm1', 'verdict' => 'low', 'probability' => 0.75, 'latency_ms' => 42, 'timestamp' => $EPOCH);
@@ -321,6 +446,72 @@ $override_logger->record('message_id' => 'o3', 'result' => failure_result('auth_
 like($lines[0], qr/verdict=low probability=0\.7500 latency_ms=11\z/, 'explicit record fields override derivation');
 like($lines[1], qr/verdict=fail_open latency_ms=0 error=missing_file\z/, 'a missing result records the supplied fail-open category');
 like($lines[2], qr/verdict=fail_open latency_ms=5 error=auth_error\z/, 'an explicit fail-open verdict falls back to the result category');
+
+# Opt-in explanation logging through record(): disabled omits it, enabled sanitizes it, and the
+# separate reasoning field is never read or written.
+my $explain_disabled_path = (make_temp_dir()) . '/classifier.log';
+my $explain_disabled_config = build_config('log_explanation' => JSON::PP::false);
+my $explain_disabled = PMG::AIClassifier::Logger->new(
+    'path'   => $explain_disabled_path,
+    'config' => $explain_disabled_config,
+    'clock'  => sub { return $EPOCH },
+);
+$explain_disabled->record(
+    'message_id' => 'ex-off',
+    'result'     => success_result(0.95, 12, 'explanation' => 'must stay hidden', 'reasoning' => 'REASONING-DISABLED-MARKER'),
+    'config'     => $explain_disabled_config,
+);
+my @explain_disabled_lines = log_lines($explain_disabled_path);
+is(scalar @explain_disabled_lines, 1, 'disabled explanation logging writes one line');
+is(
+    $explain_disabled_lines[0],
+    '2026-12-07T10:15:30Z message_id=ex-off verdict=high probability=0.9500 latency_ms=12',
+    'disabled explanation logging keeps the frozen five-field line',
+);
+unlike($explain_disabled_lines[0], qr/explanation=/, 'a disabled result explanation is not written');
+unlike($explain_disabled_lines[0], qr/REASONING-DISABLED-MARKER/, 'reasoning is never written when disabled');
+
+my $explain_enabled_path = (make_temp_dir()) . '/classifier.log';
+my $explain_enabled_config = build_config('log_explanation' => JSON::PP::true);
+my $explain_enabled = PMG::AIClassifier::Logger->new(
+    'path'   => $explain_enabled_path,
+    'config' => $explain_enabled_config,
+    'clock'  => sub { return $EPOCH },
+);
+$explain_enabled->record(
+    'message_id' => 'ex-on',
+    'result'     => success_result(0.95, 12, 'explanation' => "Claim\nFORGED\trow", 'reasoning' => 'REASONING-ENABLED-MARKER'),
+    'config'     => $explain_enabled_config,
+);
+$explain_enabled->record(
+    'message_id' => 'ex-empty',
+    'result'     => success_result(0.2, 5, 'explanation' => '', 'reasoning' => 'REASONING-EMPTY-MARKER'),
+    'config'     => $explain_enabled_config,
+);
+$explain_enabled->record(
+    'message_id' => 'ex-reasoning-only',
+    'result'     => success_result(0.2, 5, 'reasoning' => 'REASONING-ONLY-MARKER'),
+    'config'     => $explain_enabled_config,
+);
+$explain_enabled->record(
+    'message_id' => 'ex-fail',
+    'result'     => failure_result('unavailable', 3),
+    'config'     => $explain_enabled_config,
+);
+my @explain_enabled_lines = log_lines($explain_enabled_path);
+is(scalar @explain_enabled_lines, 4, 'enabled explanation logging wrote one line per result');
+like(
+    $explain_enabled_lines[0],
+    qr/verdict=high probability=0\.9500 latency_ms=12 explanation=Claim FORGED row\z/,
+    'an enabled result explanation is sanitized and appended',
+);
+unlike($explain_enabled_lines[0], qr/\t/, 'a tab in the explanation never reaches the line');
+unlike($explain_enabled_lines[0], qr/REASONING-ENABLED-MARKER/, 'the reasoning field never reaches the line');
+like($explain_enabled_lines[1], qr/ explanation=-\z/, 'an empty result explanation logs as a dash');
+unlike($explain_enabled_lines[1], qr/REASONING-EMPTY-MARKER/, 'reasoning stays absent for an empty explanation');
+like($explain_enabled_lines[2], qr/ explanation=-\z/, 'a result with only reasoning logs no explanation text');
+unlike($explain_enabled_lines[2], qr/REASONING-ONLY-MARKER/, 'a result with only reasoning never leaks it');
+like($explain_enabled_lines[3], qr/verdict=fail_open latency_ms=3 error=unavailable explanation=-\z/, 'a fail-open line logs a dash explanation when enabled');
 
 # Thresholds come from a real config object, and the log path comes from it too.
 my $config_dir  = make_temp_dir();

@@ -145,6 +145,40 @@ sub _run_case {
             unlike($record->{'line'}, qr/\Q$case->{'marker'}\E/, 'the log line carries no body marker');
             unlike($record->{'line'}, qr/\Q$key\E/, 'the log line carries no API key');
             unlike($record->{'line'}, qr/SPAM_PROBABILITY/, 'the log line carries no reply sentinel');
+
+            # Explanation: enabled appends the sanitized field on one line; disabled keeps the
+            # frozen five-field shape and never writes the field.
+            if (defined $case->{'expect'}{'explanation'}) {
+                is(
+                    $record->{'explanation'},
+                    $case->{'expect'}{'explanation'},
+                    'the enabled log line carries the sanitized explanation',
+                );
+                unlike($record->{'line'}, qr/[\x00-\x1f\x7f]/, 'the enabled log line carries no control characters');
+                like(
+                    $record->{'line'},
+                    qr/ explanation=\Q$case->{'expect'}{'explanation'}\E\z/,
+                    'the enabled log line ends with the explanation field',
+                );
+            }
+            else {
+                ok(!defined $record->{'explanation'}, 'the disabled log line omits the explanation field');
+                unlike($record->{'line'}, qr/\bexplanation=/, 'the disabled log line has no explanation key');
+                is(
+                    scalar(split / /, $record->{'line'}),
+                    5,
+                    'the disabled log line keeps the frozen five-field shape',
+                );
+            }
+
+            # Reasoning stays unlogged whenever the stub returns a separate reasoning field.
+            if (defined $case->{'reasoning'}) {
+                unlike(
+                    $record->{'line'},
+                    qr/\Q$case->{'reasoning'}\E/,
+                    'the provider reasoning field never reaches the log line',
+                );
+            }
         }
 
         # Payload bounds: token presence and body size recorded by the stub, never the body.

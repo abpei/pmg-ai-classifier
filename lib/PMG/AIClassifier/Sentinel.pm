@@ -40,6 +40,7 @@ sub parse {
         _source         => undef,
         _matched_text   => undef,
         _raw_value      => undef,
+        _explanation    => undef,
         _error          => undef,
         _error_detail   => undef,
         _text_chars     => 0,
@@ -102,6 +103,12 @@ sub from_json {
 # The matched label line with whitespace collapsed, for diagnostics; never the full reply.
 sub matched_text {
     return $_[0]->{_matched_text};
+}
+
+# The reply text with the winning sentinel line removed and trailing whitespace trimmed; undef
+# on failure. The logger sanitizes and caps this before writing it.
+sub explanation {
+    return $_[0]->{_explanation};
 }
 
 # The number exactly as the model wrote it, before percent normalization.
@@ -167,13 +174,13 @@ sub _parse {
     # A sentinel match is authoritative even when its value is out of range: the model answered
     # with the sentinel contract, so a range failure is a failure, not a reason to guess elsewhere.
     if (defined $match) {
-        $self->_accept('sentinel', $match);
+        $self->_accept('sentinel', $match, $reply);
         return;
     }
 
     my $json = _last_json_match($reply);
     if (defined $json) {
-        $self->_accept('json', $json);
+        $self->_accept('json', $json, $reply);
         return;
     }
 
@@ -183,7 +190,7 @@ sub _parse {
 
 # Normalizes a matched number and records either the probability or a range failure.
 sub _accept {
-    my ($self, $source, $match) = @_;
+    my ($self, $source, $match, $reply) = @_;
 
     my ($ok, $value, $detail) = _normalize_value($match->{value});
 
@@ -196,6 +203,7 @@ sub _accept {
     $self->{_source}       = $source;
     $self->{_raw_value}    = $match->{value};
     $self->{_matched_text} = _flatten($match->{text});
+    $self->{_explanation}  = _extract_explanation($reply, $match, $source);
     $self->{_error}        = undef;
     $self->{_error_detail} = undef;
     return;
@@ -209,9 +217,48 @@ sub _fail {
     $self->{_source}       = undef;
     $self->{_raw_value}    = undef;
     $self->{_matched_text} = undef;
+    $self->{_explanation}  = undef;
     $self->{_error}        = $code;
     $self->{_error_detail} = _flatten($detail);
     return;
+}
+
+# Derives the explanation from the reply content: on the sentinel path the winning sentinel line
+# is removed, then trailing whitespace is trimmed. The legacy JSON path has no sentinel line, so
+# only trailing whitespace is trimmed. Without changing any verdict or parse rule.
+sub _extract_explanation {
+    my ($reply, $match, $source) = @_;
+
+    return undef unless defined $reply;
+    return undef if ref $reply;
+
+    my $text = "$reply";
+
+    if (defined $source && $source eq 'sentinel' && defined $match) {
+        my $start = $match->{start};
+        my $end   = $start + length($match->{text});
+
+        my $before = substr($text, 0, $start);
+        my $line_start = ($before =~ m{.*\n}s) ? length($&) : 0;
+
+        my $after = substr($text, $end);
+        my $newline = index($after, "\n");
+        my $suffix = $newline >= 0 ? substr($after, 0, $newline) : $after;
+        my $prefix = substr($text, $line_start, $start - $line_start);
+
+        # A dedicated sentinel line disappears entirely, including its newline; an inline sentinel
+        # removes only the matched label and number so surrounding prose is kept.
+        if ($prefix =~ m{\A\s*\z} && $suffix =~ m{\A\s*\z}) {
+            my $remove_end = $end + ($newline >= 0 ? $newline + 1 : length($after));
+            $text = substr($text, 0, $line_start) . substr($text, $remove_end);
+        }
+        else {
+            $text = $before . $after;
+        }
+    }
+
+    $text =~ s/\s+\z//;
+    return $text;
 }
 
 # Scans every sentinel occurrence and keeps the last one, which is the model's final answer.
@@ -388,9 +435,11 @@ Whether a usable probability was recovered, and its value in C<0 .. 1>.
 
 C<sentinel> or C<json>, and convenience predicates.
 
-=item C<raw_value>, C<matched_text>, C<text_chars>
+=item C<raw_value>, C<matched_text>, C<text_chars>, C<explanation>
 
-The number as written, the matched excerpt with whitespace collapsed, and the reply length.
+The number as written, the matched excerpt with whitespace collapsed, the reply length, and the
+reply text with the sentinel line removed and trailing whitespace trimmed. C<explanation> is
+retained for the opt-in log field and is undef on a parse failure.
 
 =item C<error>, C<error_detail>, C<error_category>
 

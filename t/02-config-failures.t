@@ -102,6 +102,10 @@ my @invalid_cases = (
     ['include_body two',      { include_body => 2 },                           qr/include_body/],
     ['include_body array',    { include_body => [JSON::PP::true] },            qr/include_body/],
     ['include_body object',   { include_body => { value => 1 } },              qr/include_body/],
+    ['log_explanation text',  { log_explanation => 'yes' },                    qr/log_explanation/],
+    ['log_explanation two',   { log_explanation => 2 },                        qr/log_explanation/],
+    ['log_explanation array', { log_explanation => [JSON::PP::true] },         qr/log_explanation/],
+    ['log_explanation object', { log_explanation => { value => 1 } },          qr/log_explanation/],
     ['model object',          { model => { name => 'test/model' } },           qr/model/],
 );
 

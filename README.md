@@ -283,6 +283,7 @@ falls back to the default in the table.
 | `max_body_chars` | `3000` | Body excerpt length in characters when `include_body` is false. Positive integer. |
 | `max_header_chars` | `200` | Per header value cap in characters. Positive integer. |
 | `log_path` | `/var/log/pmg-ai-classifier.log` | Classification log file. The installer creates it and enforces its ownership. |
+| `log_explanation` | `false` | When `true`, append the model's one or two sentence explanation to each classification log line, sanitized and capped at 350 characters. Boolean. |
 
 Rules the loader applies:
 

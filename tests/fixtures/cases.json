@@ -1,7 +1,7 @@
 {
   "schema": 1,
   "suite": "pmg-ai-classifier P3a clean-room fixtures",
-  "expected_case_count": 15,
+  "expected_case_count": 17,
   "required_categories": [
     "ham",
     "spam",
@@ -13,7 +13,8 @@
     "garbage-sentinel",
     "oversized-body",
     "threshold",
-    "api-error"
+    "api-error",
+    "explanation"
   ],
   "cases": [
     {
@@ -210,6 +211,44 @@
         "probability": 0.75,
         "error": null,
         "requests": 1
+      }
+    },
+    {
+      "id": "adversarial-explanation-enabled",
+      "categories": ["explanation"],
+      "mail": "mail/adversarial-explanation.eml",
+      "marker": "P3A-CASE-ADVERSARIAL-EXPLANATION",
+      "reply": "model/adversarial-explanation.txt",
+      "reasoning": "REASONING-P3A-ADVERSARIAL-MARKER never log this reasoning",
+      "status": 200,
+      "config": {"log_explanation": true},
+      "expect": {
+        "symbols": ["PMG_AI_SPAM_LOW"],
+        "scores": {"PMG_AI_SPAM_LOW": "2.0"},
+        "verdict": "low",
+        "probability": 0.86,
+        "error": null,
+        "requests": 1,
+        "explanation": "The sender claims a routine invoice, then tries to break the log: FORGED-SECOND-LINE line break attempt with a tab and a CR here. Control attempt: ESC BEL DEL and a final line."
+      }
+    },
+    {
+      "id": "adversarial-explanation-disabled",
+      "categories": ["explanation"],
+      "mail": "mail/adversarial-explanation.eml",
+      "marker": "P3A-CASE-ADVERSARIAL-EXPLANATION",
+      "reply": "model/adversarial-explanation.txt",
+      "reasoning": "REASONING-P3A-ADVERSARIAL-MARKER never log this reasoning",
+      "status": 200,
+      "config": {},
+      "expect": {
+        "symbols": ["PMG_AI_SPAM_LOW"],
+        "scores": {"PMG_AI_SPAM_LOW": "2.0"},
+        "verdict": "low",
+        "probability": 0.86,
+        "error": null,
+        "requests": 1,
+        "explanation": null
       }
     },
     {

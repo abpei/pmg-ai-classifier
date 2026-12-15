@@ -78,6 +78,11 @@ for my $case (@{$cases}) {
     for my $name (@{ ref $case->{'categories'} eq 'ARRAY' ? $case->{'categories'} : [] }) {
         $category{$name} = 1 if defined $name && !ref $name;
     }
+
+    # Optional provider reasoning text is sent only by the stub and must never reach the log.
+    if (exists $case->{'reasoning'}) {
+        $missing_field++ if !defined $case->{'reasoning'} || ref $case->{'reasoning'} || !length $case->{'reasoning'};
+    }
 }
 is($missing_field, 0, 'every case carries the required fields');
 
@@ -147,6 +152,16 @@ for my $case (@{$cases}) {
     # One message must cost exactly one API call.
     push @bad_expect, "$id requests"
         if !defined $expect->{'requests'} || $expect->{'requests'} !~ /\A[1-9][0-9]*\z/;
+
+    # An optional explanation expectation is either null (must be absent) or a bounded safe field.
+    if (exists $expect->{'explanation'} && defined $expect->{'explanation'}) {
+        my $explanation = $expect->{'explanation'};
+        push @bad_expect, "$id explanation"
+            if ref $explanation
+            || !length $explanation
+            || length($explanation) > 350
+            || $explanation =~ /[\x00-\x1f\x7f]/;
+    }
 }
 is_deeply(\@bad_expect, [], 'every expectation stays inside the frozen vocabulary');
 

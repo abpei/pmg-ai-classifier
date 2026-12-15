@@ -44,9 +44,21 @@ shortened because a log line must stay bounded and must never let a header
 value forge a second line; it is a prefix, not a hash, so a search for it
 matches.
 
-The log never contains bodies, header values, the model reply or the API key.
-It is safe to hand to someone else for diagnosis, and the file is capped at
-512 bytes per line.
+By default the log never contains bodies, header values, the model reply or the
+API key. It is safe to hand to someone else for diagnosis, and the file is
+capped at 512 bytes per line.
+
+### Logging the model explanation
+
+`log_explanation` is off by default. When set to `true`, each classification
+line gains one trailing `explanation=` field with the model's reply text before
+the sentinel line, which is typically around 300 characters for one or two
+sentences. Because that text describes attacker-controlled mail, newlines,
+carriage returns, control characters and other non-printable characters are
+replaced with single spaces and the result is capped at 350 characters, so it
+cannot forge a second log line. The separate `reasoning` field is never read or
+logged. The explanation is already part of every reply, so enabling it adds no
+API cost.
 
 ## Log rotation
 

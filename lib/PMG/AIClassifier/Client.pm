@@ -84,6 +84,10 @@ sub response_chars { return $_[0]->{response_chars} }
 # The matched sentinel excerpt, when the sentinel path produced the verdict.
 sub matched_text { return $_[0]->{matched_text} }
 
+# The reply text with the sentinel line removed and trailing whitespace trimmed; undef on failure.
+# It is retained for the opt-in log explanation and is never read from the reasoning field.
+sub explanation { return $_[0]->{explanation} }
+
 # True only when this result represents a call that actually reached the transport. A pre-flight
 # refusal or the client's internal last-resort failure reports false, so the breaker cannot count it.
 sub transport_attempted { return $_[0]->{transport_attempted} ? 1 : 0 }
@@ -452,6 +456,7 @@ sub _success {
         'probability'         => $verdict->probability,
         'source'              => $verdict->source,
         'matched_text'        => $verdict->matched_text,
+        'explanation'         => $verdict->explanation,
         'transport_attempted' => 1,
         'error'               => undef,
         'error_detail'        => undef,
@@ -476,6 +481,7 @@ sub _failure {
         'probability'         => undef,
         'source'              => undef,
         'matched_text'        => undef,
+        'explanation'         => undef,
         'transport_attempted' => $attempted,
         'error'               => $category,
         'error_detail'        => _clip_detail($detail),
@@ -697,8 +703,10 @@ The system prompt, whose last line is the sentinel contract.
 
 C<ok>, C<probability>, C<source> (C<sentinel> or C<json>), C<error>, C<error_detail>,
 C<latency_ms>, C<http_status>, C<http_message>, C<model>, C<finish_reason>, C<response_chars>,
-C<matched_text>, C<transport_attempted>, and C<to_string>/C<summary>. The string overload renders
-the same safe line. No accessor returns the reply body or the API key.
+C<matched_text>, C<explanation>, C<transport_attempted>, and C<to_string>/C<summary>. The string
+overload renders the same safe line. No accessor returns the full reply body or the API key;
+C<explanation> is the reply text with the sentinel line removed and trailing whitespace trimmed,
+retained for the opt-in log feature and never taken from the separate reasoning field.
 
 C<transport_attempted> is true only when the call actually reached the transport. It is false for
 a pre-flight refusal (unavailable configuration, unsafe credential, a request that could not be

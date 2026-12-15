@@ -1,0 +1,20 @@
+Return-Path: <billing@ledger-notice.example.com>
+From: "Ledger Notice" <billing@ledger-notice.example.com>
+To: accounts@example.org
+Subject: Invoice reference for the November statement
+Date: Mon, 07 Dec 2026 09:00:00 +0000
+Message-ID: <p3a-adversarial-explanation@example.invalid>
+X-Clean-Room-Tag: pmg-ai-classifier-p3a
+X-Fixture-Purpose: A routine invoice message whose model reply carries adversarial log content.
+MIME-Version: 1.0
+Content-Type: text/plain; charset=us-ascii
+
+Reference: P3A-CASE-ADVERSARIAL-EXPLANATION
+
+Hello,
+
+Your November statement is available in the account portal. The total matches
+the purchase order on file and no payment is requested by email.
+
+Regards,
+Ledger Notice

@@ -61,6 +61,10 @@ optional config overrides and the expected outcome:
 - `expect.probability`: asserted as the log's four decimal place field; absent for fail-open.
 - `expect.error`: the fail-open category, or null.
 - `expect.requests`: the number of API calls the message may cost (always one).
+- `expect.explanation`: optional; a string asserts the sanitized explanation field, null asserts
+  the field is absent, and omitting it also asserts the default-off five-field line shape.
+- `reasoning`: optional provider reasoning text the stub places beside `content`; the log must
+  never contain it.
 - `request`: optional payload bounds: `contains`, `excludes`, `body_min`, `body_max`.
 
 `expected_case_count` is pinned, and every mail and reply fixture must be referenced by a case.

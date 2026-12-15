@@ -65,6 +65,9 @@ my $DEFAULT_LOG = '/var/log/pmg-ai-classifier.log';
 # Fixture key: long enough for the logger's redaction rule and never a real credential.
 my $KEY = 'probe-key-0123456789abcdef';
 
+# Marker in the provider reasoning field, to prove that field never reaches the log.
+my $REASONING_MARKER = 'REASONING-PROBE-MARKER-6d21';
+
 # Throwaway workspace for the server transcript, the log and staged backups. The handle is kept
 # alive so the directory outlives this statement and is removed at exit.
 my $TMP_HANDLE = File::Temp->newdir('pmg-ai-plugin-probe-XXXXXX', TMPDIR => 1, CLEANUP => 1);
@@ -257,8 +260,9 @@ sub start_server {
                     'choices' => [{
                         'index'         => 0,
                         'message'       => {
-                            'role'    => 'assistant',
-                            'content' => $STUB_CONTENT{$case} // $STUB_CONTENT{'MALFORMED'},
+                            'role'      => 'assistant',
+                            'content'   => $STUB_CONTENT{$case} // $STUB_CONTENT{'MALFORMED'},
+                            'reasoning' => "$REASONING_MARKER chain of thought that must stay hidden",
                         },
                         'finish_reason' => 'stop',
                     }],
@@ -384,7 +388,8 @@ sub request_count {
     return $count;
 }
 
-# Reads the plugin log and returns the parsed key=value fields of every line.
+# Reads the plugin log and returns the parsed key=value fields of every line. The fixed field
+# order is parsed from the start so an explanation containing spaces stays one field.
 sub log_records {
     my ($path) = @_;
 
@@ -392,9 +397,22 @@ sub log_records {
     open(my $fh, '<', $path) or return \@records;
     while (my $line = <$fh>) {
         chomp $line;
-        my %field;
-        $field{$1} = $2 while $line =~ /\b([a-z_]+)=(\S+)/g;
-        $field{'line'} = $line;
+        my %field = ('line' => $line);
+
+        if ($line =~ /\A(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z) message_id=(\S+) verdict=(\S+)(?: probability=(\S+))? latency_ms=(\S+)(?: error=(\S+))?(?: explanation=(.*))?\z/s) {
+            $field{'timestamp'}   = $1;
+            $field{'message_id'}  = $2;
+            $field{'verdict'}     = $3;
+            $field{'probability'} = $4 if defined $4;
+            $field{'latency_ms'}  = $5;
+            $field{'error'}       = $6 if defined $6;
+            $field{'explanation'} = $7 if defined $7;
+        }
+        else {
+            $field{$1} = $2 while $line =~ /\b([a-z_]+)=(\S+)/g;
+            $field{'explanation'} = $1 if $line =~ /(?:^| )explanation=(.*)\z/s;
+        }
+
         push @records, \%field;
     }
     close($fh);
@@ -663,18 +681,66 @@ section('P1f plugin probe: log contract');
     for my $record (@{$records}) {
         my $line = $record->{'line'};
         next if $line !~ /\A\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z message_id=\S+ verdict=(?:low|high|clean|fail_open)\b/;
-        if ($line =~ /\Q$KEY\E/ || $line =~ /BODY-MARKER-P1F/ || $line =~ /STUB-CASE-/ || $line =~ /SPAM_PROBABILITY/) {
+        if ($line =~ /\Q$KEY\E/ || $line =~ /BODY-MARKER-P1F/ || $line =~ /STUB-CASE-/ || $line =~ /SPAM_PROBABILITY/ || index($line, $REASONING_MARKER) >= 0) {
             $bad++;
             $bad_detail = $line;
         }
     }
-    check($bad == 0, 'log lines carry no API key, body text, subject marker or reply sentinel', $bad_detail);
+    check($bad == 0, 'log lines carry no API key, body text, subject marker, reply sentinel or reasoning field', $bad_detail);
+
+    my $explanation_bad = 0;
+    for my $record (@{$records}) {
+        $explanation_bad++ if $record->{'line'} =~ /\bexplanation=/;
+    }
+    check($explanation_bad == 0, 'default-off log lines carry no explanation field');
 
     my $shape_bad = 0;
     for my $record (@{$records}) {
         $shape_bad++ unless $record->{'line'} =~ /\A\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z message_id=\S+ verdict=(?:low|high|clean|fail_open)\b/;
     }
     check($shape_bad == 0, 'every log line starts with an ISO 8601 UTC timestamp and verdict');
+}
+
+section('P1f plugin probe: opt-in explanation logging');
+{
+    my $before = scalar @{ log_records($LOG) };
+
+    write_config('log_explanation' => JSON::PP::true);
+    my ($rc, $output) = run_fixture('spam.eml');
+    my $high = effective_score($output, 'PMG_AI_SPAM_HIGH');
+    check($rc == 0 && defined $high && $high eq '5.0', 'enabled-config spam fixture still fires HIGH at 5.0', 'score=' . ($high // '<none>'));
+
+    my $records = log_records($LOG);
+    check(
+        scalar(@{$records}) == $before + 1,
+        'the enabled-config run adds exactly one log line',
+        scalar(@{$records}) . ' lines, expected ' . ($before + 1),
+    );
+
+    my $record = $records->[-1];
+    my $expected_explanation = 'Bulk campaign with a lookalike link.';
+    check(
+        defined $record && defined $record->{'explanation'} && $record->{'explanation'} eq $expected_explanation,
+        'the enabled-config run logs the sanitized explanation',
+        defined $record ? $record->{'line'} : 'no line',
+    );
+    check(
+        defined $record && $record->{'line'} =~ / explanation=\Q$expected_explanation\E\z/,
+        'the enabled-config log line carries the explanation as its trailing field',
+        defined $record ? $record->{'line'} : 'no line',
+    );
+    check(
+        defined $record && $record->{'line'} !~ /[\x00-\x1f\x7f]/,
+        'the enabled-config log line contains no control characters',
+        defined $record ? $record->{'line'} : 'no line',
+    );
+    check(
+        defined $record && index($record->{'line'}, $REASONING_MARKER) < 0,
+        'the reasoning field stays unlogged when the explanation is enabled',
+        defined $record ? $record->{'line'} : 'no line',
+    );
+
+    write_config();
 }
 
 section('P1f plugin probe: rules file contents');

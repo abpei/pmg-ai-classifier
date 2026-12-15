@@ -35,6 +35,7 @@ is($config->max_body_chars, 3000, 'default max_body_chars is 3000');
 is($config->max_header_chars, 200, 'default max_header_chars is 200');
 is($config->log_path, '/var/log/pmg-ai-classifier.log', 'default log path matches the frozen decision');
 is($config->include_body, 0, 'include_body defaults to false');
+is($config->log_explanation, 0, 'log_explanation defaults to false when the key is missing');
 
 # to_string must carry the redacted view of the same values.
 like($config->to_string, qr/status=available/, 'available summary line');
@@ -47,7 +48,7 @@ is_deeply(
     [sort keys %{$public}],
     [sort qw(
         openrouter_url model timeout_seconds max_tokens low_threshold high_threshold
-        include_body max_body_chars max_header_chars log_path
+        include_body log_explanation max_body_chars max_header_chars log_path
     )],
     'public_config lists exactly the non-secret keys',
 );
@@ -63,6 +64,7 @@ my $full_path = write_config($full_dir, $json->encode({
     low_threshold      => 0.55,
     high_threshold     => 0.95,
     include_body       => JSON::PP::true,
+    log_explanation    => JSON::PP::true,
     max_body_chars     => 12000,
     max_header_chars   => 512,
     log_path           => '/tmp/pmg-ai-classifier-test.log',
@@ -77,6 +79,7 @@ is($full->max_tokens, 1000, 'override max_tokens');
 is($full->low_threshold, 0.55, 'override low_threshold');
 is($full->high_threshold, 0.95, 'override high_threshold');
 is($full->include_body, 1, 'include_body true is normalized to 1');
+is($full->log_explanation, 1, 'log_explanation true is normalized to 1');
 is($full->max_body_chars, 12000, 'override max_body_chars');
 is($full->max_header_chars, 512, 'override max_header_chars');
 is($full->log_path, '/tmp/pmg-ai-classifier-test.log', 'override log path');
@@ -88,6 +91,7 @@ my $null_path = write_config($null_dir, $json->encode({
     model              => undef,
     timeout_seconds    => undef,
     include_body       => undef,
+    log_explanation    => undef,
 }));
 
 my $null = PMG::AIClassifier::Config->new(path => $null_path);
@@ -95,6 +99,7 @@ ok($null->is_available, 'null optional keys fall back to defaults');
 is($null->model, 'qwen/qwen4-35b-a3b', 'null model falls back to default');
 is($null->timeout_seconds, 8, 'null timeout falls back to default');
 is($null->include_body, 0, 'null include_body falls back to false');
+is($null->log_explanation, 0, 'null log_explanation falls back to false');
 
 # Unknown keys are ignored so an older install can read a newer file.
 my $extra_dir  = make_temp_dir();
@@ -114,6 +119,7 @@ my $trim_path = write_config($trim_dir, $json->encode({
     model              => "  test/trimmed-model  ",
     log_path           => "  /tmp/trimmed.log  ",
     include_body       => 1,
+    log_explanation    => 1,
 }));
 
 my $trimmed = PMG::AIClassifier::Config->new(path => $trim_path);
@@ -121,6 +127,24 @@ is($trimmed->model, 'test/trimmed-model', 'model is trimmed');
 is($trimmed->log_path, '/tmp/trimmed.log', 'log_path is trimmed');
 is($trimmed->api_key, 'test-key-trimmed', 'api key is trimmed');
 is($trimmed->include_body, 1, 'numeric 1 enables include_body');
+is($trimmed->log_explanation, 1, 'numeric 1 enables log_explanation');
+
+# log_explanation is opt-in: false and true are both accepted, and only true enables it.
+my $bool_dir = make_temp_dir();
+my $false_path = write_config($bool_dir, $json->encode({
+    openrouter_api_key => 'test-key-bool-false',
+    log_explanation    => JSON::PP::false,
+}));
+my $true_path = write_config(make_temp_dir(), $json->encode({
+    openrouter_api_key => 'test-key-bool-true',
+    log_explanation    => JSON::PP::true,
+}));
+my $false_config = PMG::AIClassifier::Config->new(path => $false_path);
+my $true_config  = PMG::AIClassifier::Config->new(path => $true_path);
+ok($false_config->is_available, 'explicit false log_explanation is usable');
+is($false_config->log_explanation, 0, 'explicit false log_explanation stays off');
+ok($true_config->is_available, 'explicit true log_explanation is usable');
+is($true_config->log_explanation, 1, 'explicit true log_explanation turns on');
 
 # Threshold boundaries are inclusive.
 my $edge_dir  = make_temp_dir();

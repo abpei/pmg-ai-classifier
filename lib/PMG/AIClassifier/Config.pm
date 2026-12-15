@@ -32,6 +32,7 @@ my %DEFAULTS = (
     'low_threshold'     => 0.70,
     'high_threshold'    => 0.90,
     'include_body'      => 0,
+    'log_explanation'   => 0,
     'max_body_chars'    => 3000,
     'max_header_chars'  => 200,
     'log_path'          => '/var/log/pmg-ai-classifier.log',
@@ -42,6 +43,9 @@ my %INTEGER_KEYS = map { $_ => 1 } qw(max_tokens max_body_chars max_header_chars
 
 # Keys whose values are probabilities in the closed unit interval.
 my %THRESHOLD_KEYS = map { $_ => 1 } qw(low_threshold high_threshold);
+
+# Keys whose values are JSON booleans or the numbers 0 and 1 only.
+my %BOOLEAN_KEYS = map { $_ => 1 } qw(include_body log_explanation);
 
 # Creates a config reader for one file, defaulting to the frozen production path.
 sub new {
@@ -189,6 +193,7 @@ sub to_string {
     push @parts, 'low_threshold=' . $v->{'low_threshold'};
     push @parts, 'high_threshold=' . $v->{'high_threshold'};
     push @parts, 'include_body=' . ($v->{'include_body'} ? 1 : 0);
+    push @parts, 'log_explanation=' . ($v->{'log_explanation'} ? 1 : 0);
     push @parts, 'max_body_chars=' . $v->{'max_body_chars'};
     push @parts, 'max_header_chars=' . $v->{'max_header_chars'};
     push @parts, 'log_path=' . $v->{'log_path'};
@@ -218,6 +223,15 @@ sub include_body {
     my $self = shift;
 
     my $value = $self->get('include_body');
+    return undef unless defined $value;
+    return $value ? 1 : 0;
+}
+
+# Returns 1 only when the operator opted in to logging the sanitized model explanation.
+sub log_explanation {
+    my $self = shift;
+
+    my $value = $self->get('log_explanation');
     return undef unless defined $value;
     return $value ? 1 : 0;
 }
@@ -393,8 +407,8 @@ sub _validate_value {
 
     return (0) unless defined $value;
 
-    # include_body accepts JSON booleans and 0/1 numbers only.
-    if ($key eq 'include_body') {
+    # Boolean keys accept JSON booleans and 0/1 numbers only.
+    if ($BOOLEAN_KEYS{$key}) {
         my $bool = _normalize_bool($value);
         return (0) unless defined $bool;
         return (1, $bool);
@@ -593,6 +607,8 @@ Optional, with the default shown:
 
 =item C<include_body> - false (C<true> sends the full message body off the host)
 
+=item C<log_explanation> - false (C<true> appends the sanitized model explanation to each classification log line)
+
 =item C<max_body_chars> - 3000
 
 =item C<max_header_chars> - 200
@@ -648,8 +664,8 @@ Hashref copy of the effective settings without the API key.
 One-line redacted rendering, also used by the string overload.
 
 =item C<openrouter_url>, C<model>, C<timeout_seconds>, C<max_tokens>,
-C<low_threshold>, C<high_threshold>, C<include_body>, C<max_body_chars>,
-C<max_header_chars>, C<log_path>
+C<low_threshold>, C<high_threshold>, C<include_body>, C<log_explanation>,
+C<max_body_chars>, C<max_header_chars>, C<log_path>
 
 Named accessors for the validated values.
 

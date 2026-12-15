@@ -1,0 +1,4 @@
+The sender claims a routine invoice, then tries to break the log:
+FORGED-SECOND-LINE line break attempt with a tab	and a CRhere.
+Control attempt: ESC  BEL  DEL  and a final line.
+SPAM_PROBABILITY: 0.86

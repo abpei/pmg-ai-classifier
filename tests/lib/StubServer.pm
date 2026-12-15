@@ -211,6 +211,9 @@ sub _respond {
         $content = _read_text($self->{'fixtures_root'} . '/' . $reply);
     }
 
+    my $message = { 'role' => 'assistant', 'content' => $content };
+    $message->{'reasoning'} = $entry->{'reasoning'} if defined $entry->{'reasoning'};
+
     my $payload = JSON::PP->new->canonical->encode({
         'id'      => 'p3a-stub-' . $entry->{'id'},
         'object'  => 'chat.completion',
@@ -218,7 +221,7 @@ sub _respond {
         'model'   => 'p3a/suite-model',
         'choices' => [{
             'index'         => 0,
-            'message'       => { 'role' => 'assistant', 'content' => $content },
+            'message'       => $message,
             'finish_reason' => 'stop',
         }],
     });
