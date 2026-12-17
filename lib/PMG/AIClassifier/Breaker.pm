@@ -11,7 +11,7 @@ use warnings;
 use Time::HiRes ();
 use Scalar::Util ();
 
-our $VERSION = '0.1.0';
+our $VERSION = '0.1.5';
 
 # Frozen decisions: open after five consecutive failures, stay open for 300 seconds.
 our $DEFAULT_FAILURE_THRESHOLD = 5;

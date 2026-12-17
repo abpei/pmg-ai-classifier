@@ -9,7 +9,9 @@ The classifier reads one plain JSON file per node:
 There is no setup wizard and no environment variable interface. The file is
 owned `root:pmg-smtp-filter` mode 0640 so the runtime identity can read it and
 no other user can. The installer writes it on first install from
-`etc/config.json.example`; after that the file belongs to the operator.
+`etc/config.json.example`; after that the file belongs to the operator. On
+install and update the installer appends any missing documented keys with their
+documented defaults while preserving every existing byte and value.
 
 The complete list of keys, with the built-in default for each, is the
 configuration reference table in the [top level README](../README.md#configuration-reference).
@@ -58,8 +60,9 @@ Validation rules worth knowing:
 - The API key is the only required key. An absent, null or empty key is its
   own category (`missing_api_key`), so it is easy to tell apart from a broken
   file.
-- Thresholds accept numbers from 0 to 1, and the low threshold must not exceed
-  the high threshold. A violation is rejected rather than silently inverted.
+- Thresholds accept numbers from 0 to 1. `clean_threshold` must be strictly
+  less than `low_threshold`, and the low threshold must not exceed the high
+  threshold. A violation is rejected rather than silently inverted.
 - `max_tokens`, `max_body_chars` and `max_header_chars` must be positive whole
   numbers; the timeout must be a positive number.
 - `include_body` accepts JSON `true`/`false` and `0`/`1` only.
@@ -86,35 +89,48 @@ it explicitly when you want the full body behavior described below.
 
 ## Tuning the probability bands
 
-Two thresholds define three bands:
+Three thresholds define four probability zones:
 
-- at or above the high threshold: `PMG_AI_SPAM_HIGH` only,
+- strictly below the clean threshold (default `0.10`): `PMG_AI_SPAM_CLEAN`
+  only,
+- at or above the clean threshold and below the low threshold: no symbol (the
+  log still records `verdict=clean`),
 - at or above the low threshold and below the high threshold:
   `PMG_AI_SPAM_LOW` only,
-- below the low threshold, or any failure: no symbol.
+- at or above the high threshold: `PMG_AI_SPAM_HIGH` only,
+- any failure or non-genuine result: no symbol.
 
-Exactly one symbol can fire for a message. There is no symbol below the low
-threshold and no ham or reputation rule, so raising the low threshold makes
-the classifier quieter without introducing a counter-score.
+Exactly one symbol can fire for a message. The clean band adds one negative
+counter-score, `PMG_AI_SPAM_CLEAN` at `-2.0`. This explicitly reverses the v0.1
+planning decision to have no HAM or reputation boost symbol; it fires only on a
+genuine API result strictly below `clean_threshold` and never on a fail-open
+path. There is still no MED band and no other boost rule. A `clean_threshold`
+of `0` is valid and means nothing can fall below it, so the clean symbol never
+fires.
 
 Practical tuning:
 
-1. Watch the log for a few days. `verdict=high` and `verdict=low` lines carry
-   the probability, so you can see how far a message sat from a boundary.
+1. Watch the log for a few days. `verdict=high`, `verdict=low` and `verdict=clean`
+   lines carry the probability, so you can see how far a message sat from a
+   boundary.
 2. Prefer score changes in PMG Spam Detector when you only want a message to
    weigh more or less; prefer threshold changes when the boundary itself is in
    the wrong place.
-3. Raise the low threshold if legitimate mail is being scored. Raise the high
-   threshold if only the strong signal should reach the high score.
-4. Keep some distance between the two thresholds. Setting them equal collapses
-   the low band, which is allowed, but then only the high symbol can ever fire.
+3. Raise the clean threshold if you want more legitimate mail to receive the
+   negative clean score; lower it if legitimate mail is being over-rewarded.
+   Raise the low threshold if legitimate mail is being scored as spam. Raise
+   the high threshold if only the strong signal should reach the high score.
+4. Keep `clean_threshold` strictly below `low_threshold`; equal or higher is
+   rejected. Keep some distance between the low and high thresholds. Setting
+   them equal collapses the low band, which is allowed, but then only the high
+   symbol can ever fire.
 
 Threshold edits take effect on the next message. No restart is required.
 
 ## Overriding the scores in PMG Spam Detector
 
-The shipped rules file declares both symbols and their default scores. It is
-installed at:
+The shipped rules file declares all three symbols and their default scores. It
+is installed at:
 
 ```
 /etc/mail/spamassassin/10-pmg-ai-classifier.cf
@@ -133,13 +149,19 @@ To override a score:
 
 1. In the PMG web interface, open the Spam Detector custom scores section (the
    section that writes `pmg-scores.cf`; the exact menu location depends on the
-   PMG version) and set a score for `PMG_AI_SPAM_LOW` or
+   PMG version) and set a score for `PMG_AI_SPAM_CLEAN`, `PMG_AI_SPAM_LOW` or
    `PMG_AI_SPAM_HIGH`.
 2. Run `spamassassin --lint` on the node and confirm it stays clean.
 3. Send a test message or run `spamassassin --lint -D 2>&1 | grep -i pmg_ai_spam`
    and confirm the effective score is the one you set.
 4. Confirm the same behaviour on the other cluster nodes if the custom scores
    propagate through cluster sync on your version.
+
+The shipped default for `PMG_AI_SPAM_CLEAN` is `-2.0`. Setting a negative
+custom score in the GUI requires one manual verification at rollout: after
+entering the score, run `spamassassin --lint -D 2>&1 | grep -i pmg_ai_spam` on
+the node and confirm the effective score is the negative value you set.
+Changing scores across the cluster and rolling out nodes remain operator steps.
 
 Updates do not touch the custom score file, so your overrides survive
 `install.sh update`. Do not rename the shipped rules file and do not install
@@ -175,7 +197,12 @@ Full details of what is extracted are in the privacy section of the
 ## Changing the model or the endpoint
 
 `model` and `openrouter_url` exist so you can point the classifier at a
-different model or a compatible chat completions endpoint. Two constraints:
+different model or a compatible chat completions endpoint. Because each
+classified message sends an evidence extract off the host, prefer a local
+OpenAI-compatible endpoint or a provider contractually committed to zero data
+retention and no-training terms, as recommended in the
+[privacy section](../README.md#privacy-what-leaves-the-host), while the plugin
+stays endpoint-agnostic either way. Two constraints:
 
 - The endpoint must accept the OpenRouter style chat completions request the
   plugin sends. No `response_format`, no reasoning parameters and no JSON mode

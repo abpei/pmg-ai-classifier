@@ -11,7 +11,7 @@ package PMG::AIClassifier;
 use strict;
 use warnings;
 
-use Scalar::Util qw(blessed refaddr);
+use Scalar::Util qw(blessed looks_like_number refaddr);
 
 use Mail::SpamAssassin::Plugin;
 
@@ -22,17 +22,19 @@ use PMG::AIClassifier::Evidence;
 use PMG::AIClassifier::Logger;
 
 our @ISA = qw(Mail::SpamAssassin::Plugin);
-our $VERSION = '0.1.0';
+our $VERSION = '0.1.5';
 
-# The two eval test names that the shipped rules file binds to its two header rules.
-our $LOW_EVAL  = 'check_pmg_ai_spam_low';
-our $HIGH_EVAL = 'check_pmg_ai_spam_high';
+# The three eval test names that the shipped rules file binds to its three header rules.
+our $CLEAN_EVAL = 'check_pmg_ai_spam_clean';
+our $LOW_EVAL   = 'check_pmg_ai_spam_low';
+our $HIGH_EVAL  = 'check_pmg_ai_spam_high';
 
-# The only two symbols this plugin may emit. There is deliberately no MED, HAM or boost symbol.
-our $LOW_RULE  = 'PMG_AI_SPAM_LOW';
-our $HIGH_RULE = 'PMG_AI_SPAM_HIGH';
+# The only three symbols this plugin may emit: one clean boost and the two spam bands.
+our $CLEAN_RULE = 'PMG_AI_SPAM_CLEAN';
+our $LOW_RULE   = 'PMG_AI_SPAM_LOW';
+our $HIGH_RULE  = 'PMG_AI_SPAM_HIGH';
 
-# Creates the plugin and registers both eval tests. No I/O happens here, so linting a host is
+# Creates the plugin and registers all three eval tests. No I/O happens here, so linting a host is
 # cheap and cannot be affected by a missing config file or an unreachable API.
 sub new {
     my ($class, $mailsa) = @_;
@@ -43,6 +45,7 @@ sub new {
     bless($self, $class);
 
     # register_eval_rule() is what lets "header NAME eval:check_..." resolve from the rules file.
+    $self->register_eval_rule($CLEAN_EVAL);
     $self->register_eval_rule($LOW_EVAL);
     $self->register_eval_rule($HIGH_EVAL);
 
@@ -77,6 +80,12 @@ sub set_logger {
     return $self;
 }
 
+# Eval test for the clean symbol: true only when a genuine result sits below the clean threshold.
+sub check_pmg_ai_spam_clean {
+    my ($self, $pms) = @_;
+    return $self->_eval_for($pms, $CLEAN_RULE);
+}
+
 # Eval test for the low symbol: true only when the classified probability sits in the low band.
 sub check_pmg_ai_spam_low {
     my ($self, $pms) = @_;
@@ -101,7 +110,7 @@ sub _eval_for {
     return (defined $symbol && !ref $symbol && $symbol eq $wanted_symbol) ? 1 : 0;
 }
 
-# Returns the classification outcome for this message, reusing the cached one when the second
+# Returns the classification outcome for this message, reusing the cached one when a later
 # eval test asks about the same message, so one message costs at most one API call and one line.
 sub _outcome_for {
     my ($self, $pms) = @_;
@@ -200,7 +209,7 @@ sub _classify {
 
     my $symbol = '';
     if (defined $derived && ref $derived eq 'HASH') {
-        $symbol = $self->_symbol_for_verdict($derived->{'verdict'});
+        $symbol = $self->_symbol_for_verdict($derived->{'verdict'}, $derived->{'probability'}, $config);
     }
 
     if (defined $logger && ref $logger) {
@@ -242,14 +251,42 @@ sub _verdict_for_result {
     return { 'verdict' => $verdict, 'probability' => $probability };
 }
 
-# Maps a derived verdict to the one symbol it may fire, or the empty string for no symbol.
+# Maps a derived verdict to the one symbol it may fire, or the empty string for no symbol. The
+# clean verdict only emits when the genuine probability is strictly below clean_threshold; the gap
+# between clean_threshold and low_threshold emits nothing.
 sub _symbol_for_verdict {
-    my ($self, $verdict) = @_;
+    my ($self, $verdict, $probability, $config) = @_;
 
-    return $HIGH_RULE if defined $verdict && !ref $verdict && $verdict eq 'high';
-    return $LOW_RULE  if defined $verdict && !ref $verdict && $verdict eq 'low';
+    return '' unless defined $verdict && !ref $verdict;
+
+    return $HIGH_RULE if $verdict eq 'high';
+    return $LOW_RULE  if $verdict eq 'low';
+
+    if ($verdict eq 'clean') {
+        return '' unless defined $probability && !ref $probability && looks_like_number($probability);
+
+        my $clean = $self->_clean_threshold($config);
+        return '' unless defined $clean;
+        return $CLEAN_RULE if $probability < $clean;
+    }
 
     return '';
+}
+
+# Safely reads clean_threshold from the configuration, returning undef when it is missing or invalid.
+sub _clean_threshold {
+    my ($self, $config) = @_;
+
+    return undef unless defined $config && ref $config;
+    return undef unless eval { $config->can('clean_threshold') };
+
+    my $value = eval { $config->clean_threshold };
+    return undef if !defined $value || ref $value;
+    return undef unless looks_like_number($value);
+    return undef if $value != $value;
+    return undef if $value < 0 || $value > 1;
+
+    return 0 + $value;
 }
 
 # Logs one fail-open line and returns the matching outcome: no symbol, with the category kept
@@ -393,6 +430,8 @@ PMG::AIClassifier - SpamAssassin plugin that scores a message with an AI classif
 
     loadplugin PMG::AIClassifier
 
+    header PMG_AI_SPAM_CLEAN eval:check_pmg_ai_spam_clean()
+    score  PMG_AI_SPAM_CLEAN -2.0
     header PMG_AI_SPAM_LOW  eval:check_pmg_ai_spam_low()
     score  PMG_AI_SPAM_LOW  2.0
     header PMG_AI_SPAM_HIGH eval:check_pmg_ai_spam_high()
@@ -400,32 +439,41 @@ PMG::AIClassifier - SpamAssassin plugin that scores a message with an AI classif
 
 =head1 DESCRIPTION
 
-The plugin registers two eval tests, one per symbol. The first eval test invoked for a message
+The plugin registers three eval tests, one per symbol. The first eval test invoked for a message
 builds the evidence payload (L<PMG::AIClassifier::Evidence>), asks the configured OpenRouter
 endpoint through the guarded client (L<PMG::AIClassifier::Client> behind
 L<PMG::AIClassifier::Breaker>), records one classification line (L<PMG::AIClassifier::Logger>)
-and maps the probability to exactly one symbol:
+and maps a genuine API probability to at most one symbol:
 
 =over 4
 
 =item *
 
-probability at or above C<high_threshold> (default 0.90): C<PMG_AI_SPAM_HIGH> only,
+probability strictly below C<clean_threshold> (default 0.10): C<PMG_AI_SPAM_CLEAN> only,
 
 =item *
 
-probability at or above C<low_threshold> (default 0.70) and below C<high_threshold>:
+probability at or above C<clean_threshold> and below C<low_threshold> (default 0.70): no symbol,
+
+=item *
+
+probability at or above C<low_threshold> and below C<high_threshold> (default 0.90):
 C<PMG_AI_SPAM_LOW> only,
 
 =item *
 
-anything lower, or any failure: no symbol.
+probability at or above C<high_threshold>: C<PMG_AI_SPAM_HIGH> only,
+
+=item *
+
+any failure or non-genuine result: no symbol.
 
 =back
 
-The second eval test for the same message reuses the cached outcome, so one message costs at
-most one API call and one log line. There is no third symbol and nothing fires below the low
-threshold.
+The remaining eval tests for the same message reuse the cached outcome, so one message costs at
+most one API call and one log line. The three symbols are mutually exclusive: at most one can
+fire for a message, and nothing fires in the gap between the clean and low thresholds or on any
+fail-open path.
 
 =head1 FAIL OPEN
 
@@ -449,12 +497,13 @@ classifier's runtime environment.
 
 =item C<new($mailsa)>
 
-SpamAssassin constructor. Registers C<check_pmg_ai_spam_low> and C<check_pmg_ai_spam_high>;
-performs no file or network I/O.
+SpamAssassin constructor. Registers C<check_pmg_ai_spam_clean>,
+C<check_pmg_ai_spam_low> and C<check_pmg_ai_spam_high>; performs no file or network I/O.
 
-=item C<check_pmg_ai_spam_low($pms)>, C<check_pmg_ai_spam_high($pms)>
+=item C<check_pmg_ai_spam_clean($pms)>, C<check_pmg_ai_spam_low($pms)>,
+C<check_pmg_ai_spam_high($pms)>
 
-The two eval tests. Each returns 1 or 0, never undef and never an exception.
+The three eval tests. Each returns 1 or 0, never undef and never an exception.
 
 =item C<set_config>, C<set_breaker>, C<set_client>, C<set_logger>
 

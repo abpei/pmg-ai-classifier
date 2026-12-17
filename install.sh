@@ -4,9 +4,9 @@
 # classifier fail open without a single log line: verification is part of the product.
 set -euo pipefail
 
-VERSION='0.1.0'
-PROGRAM=${0##*/}
-SCRIPT_DIR=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" >/dev/null 2>&1 && pwd -P)
+VERSION='0.1.5'
+PROGRAM='install.sh'
+SCRIPT_DIR=$(cd -- "$(dirname -- "${BASH_SOURCE[0]:-}")" >/dev/null 2>&1 && pwd -P)
 
 # Paths verified in docs/verification.md (P0). Do not move the rules file: the 10-
 # prefix is what lets PMG Spam Detector custom scores win over these defaults.
@@ -21,6 +21,8 @@ STATE_DIR='/var/lib/pmg-ai-classifier'
 MANIFEST="$STATE_DIR/installed-files.txt"
 BACKUP_DIR="$STATE_DIR/backup"
 LOGROTATE_FILE='/etc/logrotate.d/pmg-ai-classifier'
+# Persistent copy of this installer that the bootstrap installs and update replaces atomically.
+PERSISTENT_INSTALLER_DEFAULT='/usr/local/sbin/pmg-ai-classifier'
 RUNTIME_USER='pmg-smtp-filter'
 RUNTIME_GROUP='pmg-smtp-filter'
 SERVICE_UNIT='pmg-smtp-filter'
@@ -89,6 +91,8 @@ INSTALLED=()
 BACKED_UP=()
 TEMP_FILES=()
 TEMP_DIRS=()
+# Extra manifest entries kept for files managed outside the payload, such as the persistent installer.
+MANIFEST_EXTRAS=()
 
 # Records the effective log path and other values resolved from the installed config.
 EFFECTIVE_LOG_FILE=$LOG_FILE_DEFAULT
@@ -104,6 +108,12 @@ cleanup_temp_files() {
     done
 }
 trap cleanup_temp_files EXIT
+
+# Reports whether this script has a real source file, as opposed to being piped to bash where
+# standard input carries script text instead of data.
+script_has_source_file() {
+    [[ -n ${BASH_SOURCE[0]:-} && -f ${BASH_SOURCE[0]} ]]
+}
 
 # ---------------------------------------------------------------------------
 # Output helpers
@@ -129,9 +139,9 @@ warn() {
     printf 'warning: %s\n' "$*" >&2
 }
 
-# Prints an error line to stderr.
+# Prints an error line to stderr prefixed with the literal script name.
 error() {
-    printf 'error: %s\n' "$*" >&2
+    printf '%s: error: %s\n' "$PROGRAM" "$*" >&2
 }
 
 # Prints an error and terminates with a non-zero status.
@@ -622,6 +632,119 @@ write_config_if_missing() {
     ok "wrote configuration $CONFIG_FILE (API key stored, not displayed)"
 }
 
+# Decodes a candidate configuration file with JSON::PP and accepts it only as a JSON object.
+merged_config_valid() {
+    local path=$1
+    perl -MJSON::PP -e '
+        use strict;
+        use warnings;
+        local $/;
+        my $raw = <STDIN>;
+        my $data = eval { JSON::PP->new->utf8->decode($raw) };
+        exit 1 unless $data && ref $data eq q{HASH};
+    ' <"$path" >/dev/null 2>&1
+}
+
+# Backs up the live configuration into the payload backup tree with cp -p, preserving owner,
+# group and permissions; the fixed mirror path never includes any configuration value.
+backup_config_before_migration() {
+    local backup="$BACKUP_DIR/${CONFIG_FILE#/}"
+    install -d -m 0700 -o root -g root -- "$(dirname -- "$backup")" || return 1
+    cp -p -- "$CONFIG_FILE" "$backup"
+}
+
+# Appends any missing documented config key with its documented default without altering existing
+# bytes, then installs the merged temporary file as root:pmg-smtp-filter mode 0640.
+migrate_config() {
+    local tmp added key backup
+
+    [[ -f $CONFIG_FILE ]] || return 0
+    if ((DRY_RUN)); then
+        say "[dry-run] append any missing documented keys with documented defaults to $CONFIG_FILE via a temporary file and install -m 0640 -o root -g $RUNTIME_GROUP"
+        return 0
+    fi
+
+    tmp=$(mktemp "$CONFIG_DIR/.config.json.migrate.XXXXXX") || die "config migration: cannot create temporary file in $CONFIG_DIR"
+    TEMP_FILES+=("$tmp")
+
+    # The defaults here mirror Config.pm %DEFAULTS and the documented table; raw JSON literals
+    # keep the documented byte forms (for example 0.10, 0.70 and false) in the merged file.
+    if ! added=$(perl -MJSON::PP -e '
+        use strict;
+        use warnings;
+        my ($src, $dst) = @ARGV;
+        my @keys = qw(
+            openrouter_url model timeout_seconds max_tokens clean_threshold
+            low_threshold high_threshold include_body log_explanation
+            max_body_chars max_header_chars log_path
+        );
+        my %raw = (
+            openrouter_url   => q{"https://openrouter.ai/api/v1/chat/completions"},
+            model            => q{"qwen/qwen4-35b-a3b"},
+            timeout_seconds  => q{8},
+            max_tokens       => q{400},
+            clean_threshold  => q{0.10},
+            low_threshold    => q{0.70},
+            high_threshold   => q{0.90},
+            include_body     => q{false},
+            log_explanation  => q{false},
+            max_body_chars   => q{3000},
+            max_header_chars => q{200},
+            log_path         => q{"/var/log/pmg-ai-classifier.log"},
+        );
+        open my $in, q{<:raw}, $src or die "config migration: cannot read existing config\n";
+        local $/;
+        my $bytes = <$in>;
+        close $in;
+        my $data = eval { JSON::PP->new->utf8->decode($bytes) };
+        die "config migration: existing configuration is not a valid JSON object\n"
+            unless $data && ref $data eq q{HASH};
+        my @missing = grep { !exists $data->{$_} } @keys;
+        exit 0 unless @missing;
+        my ($doc, $trailing) = $bytes =~ /\A(.*\})([ \t\r\n]*)\z/s
+            or die "config migration: existing configuration does not end with a JSON object\n";
+        my ($prefix, $space) = $doc =~ /\A(.*?)([ \t\r\n]*)\}\z/s
+            or die "config migration: cannot locate the end of the JSON object\n";
+        my $fields = join(q{,} . "\n   ", map { qq{"$_" : $raw{$_}} } @missing);
+        my $separator = keys %$data ? q{,} : q{};
+        my $merged = $prefix . $separator . "\n   " . $fields . $space . "}" . $trailing;
+        open my $out, q{>:raw}, $dst or die "config migration: cannot write temporary config\n";
+        print {$out} $merged or die "config migration: cannot write temporary config\n";
+        close $out or die "config migration: cannot write temporary config\n";
+        print join(q{ }, @missing);
+    ' "$CONFIG_FILE" "$tmp"); then
+        rm -f -- "$tmp"
+        die "config migration failed for $CONFIG_FILE; the existing configuration was left unchanged"
+    fi
+
+    if [[ -z $added ]]; then
+        rm -f -- "$tmp"
+        return 0
+    fi
+
+    if ! merged_config_valid "$tmp"; then
+        rm -f -- "$tmp"
+        die "config migration: merged configuration is not a valid JSON object; $CONFIG_FILE was left unchanged"
+    fi
+
+    backup="$BACKUP_DIR/${CONFIG_FILE#/}"
+    if ! backup_config_before_migration; then
+        rm -f -- "$tmp"
+        die "config migration: could not back up $CONFIG_FILE to $backup; the existing configuration was left unchanged"
+    fi
+    info "config migration: previous configuration backed up to $backup"
+
+    if ! install -m 0640 -o root -g "$RUNTIME_GROUP" -- "$tmp" "$CONFIG_FILE"; then
+        rm -f -- "$tmp"
+        die "config migration: failed to install merged configuration at $CONFIG_FILE"
+    fi
+    rm -f -- "$tmp"
+    for key in $added; do
+        info "config migration: added missing key $key"
+    done
+    ok "config migration: added missing config key(s) to $CONFIG_FILE: $added"
+}
+
 # Calculates the target path for a plugin module under the Perl include directory.
 plugin_target_for() {
     local source=$1
@@ -687,22 +810,128 @@ rollback_payload() {
     rmdir "$PLUGIN_TARGET_DIR" >/dev/null 2>&1 || true
 }
 
-# Writes the manifest that lets uninstall remove exactly the files this installer added.
+# Writes the manifest that lets uninstall remove exactly the files this installer added, keeping
+# the persistent installer entry when present.
 write_manifest() {
-    local tmp
+    local tmp entry existing seen
+    local -a entries=()
+    local from_manifest=''
     if ((DRY_RUN)); then
         say "[dry-run] write install manifest $MANIFEST"
         return 0
     fi
+    entries=("${INSTALLED[@]+"${INSTALLED[@]}"}")
+    from_manifest=$(persistent_installer_from_manifest "$MANIFEST" || true)
+    if [[ -n $from_manifest ]]; then
+        MANIFEST_EXTRAS+=("$from_manifest")
+    fi
+    for entry in "${MANIFEST_EXTRAS[@]+"${MANIFEST_EXTRAS[@]}"}"; do
+        [[ -n $entry ]] || continue
+        seen=0
+        for existing in "${entries[@]+"${entries[@]}"}"; do
+            [[ $existing == "$entry" ]] && seen=1
+        done
+        ((seen)) || entries+=("$entry")
+    done
     tmp=$(mktemp "$STATE_DIR/.manifest.XXXXXX")
     TEMP_FILES+=("$tmp")
     {
         printf '# pmg-ai-classifier %s installed files\n' "$VERSION"
-        printf '%s\n' "${INSTALLED[@]}"
+        printf '%s\n' "${entries[@]+"${entries[@]}"}"
     } >"$tmp"
     chown root:"$RUNTIME_GROUP" "$tmp"
     chmod 0640 "$tmp"
     mv -f -- "$tmp" "$MANIFEST"
+}
+
+# Prints the persistent installer path recorded in an install manifest, if any; it accepts only
+# absolute entries named pmg-ai-classifier that are not known payload paths.
+persistent_installer_from_manifest() {
+    local manifest=$1 line
+    [[ -f $manifest ]] || return 0
+    while IFS= read -r line; do
+        [[ -z $line || $line == '#'* ]] && continue
+        [[ $line == /* ]] || continue
+        case $line in
+            "$LOGROTATE_FILE"|"$RULES_FILE"|"$PLUGIN_LIB_DIR"/*) continue ;;
+        esac
+        if [[ ${line##*/} == 'pmg-ai-classifier' ]]; then
+            printf '%s' "$line"
+            return 0
+        fi
+    done <"$manifest"
+    return 0
+}
+
+# Resolves the persistent installer path from the manifest, or the documented default so a fresh
+# install or an update can create and record the persistent copy.
+resolve_persistent_installer_target() {
+    local from_manifest
+    from_manifest=$(persistent_installer_from_manifest "$MANIFEST" || true)
+    if [[ -n $from_manifest ]]; then
+        printf '%s' "$from_manifest"
+        return 0
+    fi
+    printf '%s' "$PERSISTENT_INSTALLER_DEFAULT"
+}
+
+# Finds the newest installer script to persist: the source tree's install.sh when it exists,
+# otherwise the running script, so a release update installs the new installer rather than the old.
+installer_source_path() {
+    local candidate="$SOURCE_ROOT/install.sh"
+    if [[ -f $candidate && -r $candidate ]]; then
+        printf '%s' "$candidate"
+        return 0
+    fi
+    candidate=${BASH_SOURCE[0]:-}
+    if [[ -f $candidate && -r $candidate ]]; then
+        printf '%s' "$candidate"
+        return 0
+    fi
+    return 1
+}
+
+# Atomically replaces the persistent installer copy via a temporary file in the same directory and
+# mv, skipping when source and destination are the same file or already hold identical content.
+replace_persistent_installer() {
+    local target=$1 source=$2 source_real target_real target_dir tmp
+    [[ -n $target ]] || return 0
+    if [[ -z $source || ! -f $source || ! -r $source || ! -s $source ]]; then
+        die "persistent installer replacement failed: installer source is unavailable: $source"
+    fi
+    source_real=$(readlink -f -- "$source" 2>/dev/null || printf '%s' "$source")
+    target_real=$(readlink -f -- "$target" 2>/dev/null || true)
+    if [[ -n $target_real && $source_real == "$target_real" ]]; then
+        info "persistent installer already current: $target"
+        return 0
+    fi
+    if [[ -f $target && -r $target ]] && cmp -s -- "$source" "$target"; then
+        info "persistent installer already current: $target"
+        return 0
+    fi
+    if ((DRY_RUN)); then
+        say "[dry-run] stage $source in a temporary file beside $target and mv -f over $target"
+        return 0
+    fi
+    target_dir=$(dirname -- "$target")
+    if [[ ! -d $target_dir ]]; then
+        if ! install -d -m 0755 -- "$target_dir"; then
+            die "persistent installer replacement failed: cannot create directory $target_dir"
+        fi
+        info "created persistent installer directory $target_dir"
+    fi
+    tmp=$(mktemp "$target_dir/.pmg-ai-classifier.XXXXXX") \
+        || die "persistent installer replacement failed: cannot create temporary file in $target_dir"
+    TEMP_FILES+=("$tmp")
+    if ! install -m 0755 -o root -g root -- "$source" "$tmp"; then
+        rm -f -- "$tmp"
+        die "persistent installer replacement failed: cannot stage temporary file for $target"
+    fi
+    if ! mv -f -- "$tmp" "$target"; then
+        rm -f -- "$tmp"
+        die "persistent installer replacement failed: cannot atomically replace $target"
+    fi
+    ok "persistent installer replaced atomically: $target"
 }
 
 # Reports one ownership or mode mismatch with the exact command that fixes it.
@@ -919,8 +1148,9 @@ installation_present() {
 # ---------------------------------------------------------------------------
 # Release fetching (P2b)
 #
-# The release workflow publishes two assets per tag: a node-facing zip assembled
-# from an explicit allowlist, named pmg-ai-classifier-<tag>.zip, and sha256sums.txt.
+# The release workflow publishes three assets per tag: a node-facing zip assembled
+# from an explicit allowlist, named pmg-ai-classifier-<tag>.zip, sha256sums.txt
+# and bootstrap.sh.
 # Fetching is tokenless (no auth header is sent and no token is read from the
 # environment), so it works on a node without git and without a GitHub account.
 # Every failure path exits before the payload is replaced, which is what keeps a
@@ -1061,6 +1291,37 @@ sha256_of() {
     printf '%s' "${output%% *}"
 }
 
+# Verifies archive entries before extraction: refuses absolute or traversal paths, symlinks,
+# hardlinks and special files so extraction cannot escape the target directory.
+archive_entries_safe() {
+    local archive=$1 names modes
+    case $archive in
+        *.zip)
+            names=$(unzip -Z1 "$archive" 2>/dev/null) || return 1
+            modes=$(unzip -Z "$archive" 2>/dev/null) || return 1
+            ;;
+        *.tar.gz|*.tgz)
+            names=$(tar -tzf "$archive" 2>/dev/null) || return 1
+            modes=$(tar -tvzf "$archive" 2>/dev/null) || return 1
+            ;;
+        *)
+            return 1
+            ;;
+    esac
+    if ! awk '/^\// || /(^|\/)\.\.(\/|$)/ { bad = 1 } END { exit bad }' <<<"$names"; then
+        return 1
+    fi
+    if ! awk 'NF && $1 ~ /^[-dlhpcbs?]/ {
+            ch = substr($1, 1, 1)
+            if (ch != "-" && ch != "d") bad = 1
+            checked++
+        }
+        END { exit (bad || checked == 0) }' <<<"$modes"; then
+        return 1
+    fi
+    return 0
+}
+
 # Extracts a release archive into a destination directory by its file extension.
 extract_release_archive() {
     local archive=$1 dest=$2
@@ -1152,6 +1413,10 @@ fetch_release() {
     fi
     ok "release $tag: checksum verified (sha256 $actual)"
 
+    if ! archive_entries_safe "$archive"; then
+        die "refusing to extract $RELEASE_ASSET_NAME: archive verification failed (unsafe path, symlink, hardlink or special entry); the existing installation was not touched"
+    fi
+
     extract="$RELEASE_WORK_DIR/extract"
     install -d -m 0700 "$extract"
     if ! extract_release_archive "$archive" "$extract"; then
@@ -1180,10 +1445,11 @@ prepare_sources() {
 # Commands
 # ---------------------------------------------------------------------------
 
-# Implements "install": host CLI preflight, dependencies, payload, ownership gate, lint gate and
-# restart. PMG detection runs first so the Debian spamassassin package is never installed on a PMG
-# host and the lint gate uses the host's own CLI.
+# Implements "install": host CLI preflight, dependencies, payload, ownership gate, lint gate,
+# manifest and persistent installer, then restart. PMG detection runs first so the Debian
+# spamassassin package is never installed on a PMG host and the lint gate uses the host's own CLI.
 cmd_install() {
+    local persistent_target='' persistent_source=''
     require_root
     detect_pmg_host
     if ((PMG_HOST)); then
@@ -1202,6 +1468,7 @@ cmd_install() {
     module_gate
     ensure_directories
     write_config_if_missing
+    migrate_config
     warn_plain_http_endpoint
     ensure_log_file
     install_payload
@@ -1210,18 +1477,31 @@ cmd_install() {
         rollback_payload
         die "lint gate failed; the payload was rolled back and the service was not restarted"
     fi
+    persistent_target=$(resolve_persistent_installer_target)
+    if [[ -n $persistent_target ]]; then
+        MANIFEST_EXTRAS+=("$persistent_target")
+    fi
     write_manifest
     restart_service
+    if [[ -n $persistent_target ]]; then
+        if persistent_source=$(installer_source_path); then
+            replace_persistent_installer "$persistent_target" "$persistent_source"
+        else
+            warn "persistent installer replacement skipped: no readable installer script found"
+        fi
+    fi
     ok "installation complete; verify with: $PROGRAM status"
 }
 
 # Implements "update": host CLI preflight, replace payload, re-verify ownership, lint, write
 # manifest, restart. Update installs no packages, so a missing CLI is fatal before any file changes.
 cmd_update() {
+    local persistent_target='' persistent_source=''
     require_root
     if ! installation_present; then
         die "no installation found at $RULES_FILE; run '$PROGRAM install' first"
     fi
+    persistent_target=$(resolve_persistent_installer_target)
     detect_pmg_host
     spamassassin_cli_gate update
     module_gate
@@ -1230,6 +1510,7 @@ cmd_update() {
     if [[ -f $CONFIG_FILE ]] && ! config_json_valid; then
         die "existing configuration is not a valid JSON object: $CONFIG_FILE (fix it before updating)"
     fi
+    migrate_config
     warn_plain_http_endpoint
     ensure_log_file
     install_payload
@@ -1238,8 +1519,18 @@ cmd_update() {
         rollback_payload
         die "lint gate failed; the payload was rolled back and the service was not restarted"
     fi
+    if [[ -n $persistent_target ]]; then
+        MANIFEST_EXTRAS+=("$persistent_target")
+    fi
     write_manifest
     restart_service
+    if [[ -n $persistent_target ]]; then
+        if persistent_source=$(installer_source_path); then
+            replace_persistent_installer "$persistent_target" "$persistent_source"
+        else
+            warn "persistent installer replacement skipped: no readable installer script found"
+        fi
+    fi
     ok "update complete; verify with: $PROGRAM status"
 }
 
@@ -1272,9 +1563,10 @@ collect_uninstall_targets() {
 # Implements "uninstall": remove managed files, keep config and log, restart the service.
 cmd_uninstall() {
     require_root
-    local target removed=0
+    local target removed=0 manifest_persistent=''
     resolve_effective_log_path
     collect_uninstall_targets
+    manifest_persistent=$(persistent_installer_from_manifest "$MANIFEST" || true)
 
     if ((DRY_RUN)); then
         for target in "${UNINSTALL_TARGETS[@]}"; do
@@ -1316,6 +1608,9 @@ cmd_uninstall() {
         say "notice: log kept at $EFFECTIVE_LOG_FILE"
     else
         say "notice: no log file present at $EFFECTIVE_LOG_FILE"
+    fi
+    if [[ -z $manifest_persistent && -f $PERSISTENT_INSTALLER_DEFAULT ]]; then
+        say "notice: persistent installer kept at $PERSISTENT_INSTALLER_DEFAULT (not recorded in the install manifest)"
     fi
     say "notice: remove those paths by hand if you want a clean host"
 
@@ -1380,15 +1675,18 @@ status_plugin() {
     fi
 }
 
-# Checks the rules file exists at the verified path, declares both symbols, and is root owned 0644.
+# Checks the rules file exists at the verified path, declares all three symbols, and is root owned
+# 0644.
 status_rules() {
     local state
     if [[ ! -f $RULES_FILE ]]; then
         status_row 'rules' 'FAIL' "absent: $RULES_FILE; run '$PROGRAM install'"
         return 0
     fi
-    if ! grep -q 'PMG_AI_SPAM_LOW' -- "$RULES_FILE" || ! grep -q 'PMG_AI_SPAM_HIGH' -- "$RULES_FILE"; then
-        status_row 'rules' 'FAIL' "present but missing PMG_AI_SPAM_LOW/PMG_AI_SPAM_HIGH: $RULES_FILE"
+    if ! grep -q 'PMG_AI_SPAM_CLEAN' -- "$RULES_FILE" \
+        || ! grep -q 'PMG_AI_SPAM_LOW' -- "$RULES_FILE" \
+        || ! grep -q 'PMG_AI_SPAM_HIGH' -- "$RULES_FILE"; then
+        status_row 'rules' 'FAIL' "present but missing PMG_AI_SPAM_CLEAN/PMG_AI_SPAM_LOW/PMG_AI_SPAM_HIGH: $RULES_FILE"
         return 0
     fi
     if ! state=$(ownership_matches "$RULES_FILE" 0 0 644); then
@@ -1574,6 +1872,14 @@ cmd_status() {
 # Argument parsing
 # ---------------------------------------------------------------------------
 
+# Rejects --api-key-stdin when this script is piped to bash: standard input then carries script
+# text, not the key, so the option is refused with a usage error before any state is created.
+validate_api_key_stdin_source() {
+    if ((API_KEY_STDIN)) && ! script_has_source_file; then
+        usage_error "--api-key-stdin cannot be used when install.sh is piped to bash: standard input carries the script itself; use --api-key-file FILE, or download install.sh to a file first and run it with --api-key-stdin"
+    fi
+}
+
 # Rejects release option combinations that would otherwise silently do nothing.
 validate_release_options() {
     if [[ -n $RELEASE_TAG ]] && ! release_tag_valid "$RELEASE_TAG"; then
@@ -1654,11 +1960,13 @@ parse_args() {
                 ;;
             --release-tag)
                 (($# >= 2)) || usage_error "--release-tag requires a tag"
+                [[ -n $2 ]] || usage_error "empty --release-tag is not valid: provide a release tag"
                 RELEASE_TAG=$2
                 shift 2
                 ;;
             --release-tag=*)
                 RELEASE_TAG=${1#*=}
+                [[ -n $RELEASE_TAG ]] || usage_error "empty --release-tag is not valid: provide a release tag"
                 shift
                 ;;
             --release-api-url)
@@ -1717,6 +2025,7 @@ parse_args() {
         usage_error "unexpected argument: $1"
     fi
     [[ -n $COMMAND ]] || usage_error "no command given"
+    validate_api_key_stdin_source
     validate_release_options
 }
 

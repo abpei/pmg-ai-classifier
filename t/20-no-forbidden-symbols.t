@@ -1,7 +1,8 @@
 #!/usr/bin/perl
-# Repository-wide guard for the frozen symbol set. The classifier defines two symbols only, so a
-# third modifier symbol must never appear in code, rules, fixtures, docs or tests. The forbidden
-# names are assembled at runtime so this guard cannot match itself.
+# Repository-wide guard for the frozen symbol set. The v0.1.5 classifier defines three symbols
+# (clean, low, high), so a MED, HAM or reputation-boost modifier symbol must never appear in code,
+# rules, fixtures, docs or tests. The forbidden names are assembled at runtime so this guard
+# cannot match itself.
 
 use strict;
 use warnings;
@@ -68,24 +69,25 @@ is_deeply(\@offenders, [], 'no forbidden modifier symbol appears anywhere in the
 my $relative = File::Spec->abs2rel($ROOT, File::Spec->curdir());
 cmp_ok($scanned, '>', 0, "scanned $scanned text files under $relative");
 
-# The plugin entry point names exactly the two frozen symbols.
+# The plugin entry point names exactly the three frozen symbols.
 {
     my $entry = File::Spec->catfile($ROOT, 'lib', 'PMG', 'AIClassifier.pm');
     my $source = read_text_file($entry);
     ok(defined $source, 'the plugin entry module is readable');
 
     my @declared;
+    push @declared, $1 while $source =~ /\$CLEAN_RULE\s*=\s*'([^']+)'/g;
     push @declared, $1 while $source =~ /\$LOW_RULE\s*=\s*'([^']+)'/g;
     push @declared, $1 while $source =~ /\$HIGH_RULE\s*=\s*'([^']+)'/g;
 
     is_deeply(
         [ sort @declared ],
-        [ 'PMG_AI_SPAM_HIGH', 'PMG_AI_SPAM_LOW' ],
-        'the plugin declares exactly the two frozen symbols',
+        [ 'PMG_AI_SPAM_CLEAN', 'PMG_AI_SPAM_HIGH', 'PMG_AI_SPAM_LOW' ],
+        'the plugin declares exactly the three frozen symbols',
     );
 }
 
-# The shipped rules file declares exactly the same two symbols.
+# The shipped rules file declares exactly the same three symbols.
 {
     my $rules = File::Spec->catfile($ROOT, 'etc', '10-pmg-ai-classifier.cf');
     my $source = read_text_file($rules);
@@ -96,8 +98,8 @@ cmp_ok($scanned, '>', 0, "scanned $scanned text files under $relative");
 
     is_deeply(
         [ sort keys %declared ],
-        [ 'PMG_AI_SPAM_HIGH', 'PMG_AI_SPAM_LOW' ],
-        'the rules file declares exactly the two frozen symbols',
+        [ 'PMG_AI_SPAM_CLEAN', 'PMG_AI_SPAM_HIGH', 'PMG_AI_SPAM_LOW' ],
+        'the rules file declares exactly the three frozen symbols',
     );
 }
 

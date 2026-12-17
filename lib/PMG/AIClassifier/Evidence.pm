@@ -14,7 +14,7 @@ use Scalar::Util qw(blessed);
 
 use PMG::AIClassifier::Config ();
 
-our $VERSION = '0.1.0';
+our $VERSION = '0.1.5';
 
 # Stringifying the object yields the payload, which is the only thing callers need.
 use overload '""' => sub { $_[0]->payload }, fallback => 1;

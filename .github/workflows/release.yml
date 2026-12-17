@@ -31,8 +31,8 @@ jobs:
           stage="$RUNNER_TEMP/release/$PACKAGE_DIR"
           mkdir -p "$stage/lib/PMG/AIClassifier" "$stage/etc/logrotate.d" "$stage/docs"
 
-          # Installer, licence and readme sit at the top of the packaged tree.
-          cp -p install.sh LICENSE README.md "$stage/"
+          # Installer, bootstrap, licence and readme sit at the top of the packaged tree.
+          cp -p install.sh bootstrap.sh LICENSE README.md "$stage/"
 
           # Plugin module plus every payload module it loads.
           cp -p lib/PMG/AIClassifier.pm "$stage/lib/PMG/"
@@ -66,6 +66,7 @@ jobs:
           {
             printf '%s\n' \
               install.sh \
+              bootstrap.sh \
               LICENSE \
               README.md \
               etc/10-pmg-ai-classifier.cf \
@@ -91,15 +92,17 @@ jobs:
             exit 1
           fi
 
-          # Extraction restores the stored mode, so the installer must still be executable.
-          mode=$(unzip -Z "$name" | awk -v target="$PACKAGE_DIR/install.sh" '$NF == target { print $1 }')
-          case "$mode" in
-            -rwx*) ;;
-            *)
-              echo "::error::install.sh is not executable in $name (mode ${mode:-unknown})"
-              exit 1
-              ;;
-          esac
+          # Extraction restores the stored mode, so both scripts must still be executable.
+          for script in install.sh bootstrap.sh; do
+            mode=$(unzip -Z "$name" | awk -v target="$PACKAGE_DIR/$script" '$NF == target { print $1 }')
+            case "$mode" in
+              -rwx*) ;;
+              *)
+                echo "::error::$script is not executable in $name (mode ${mode:-unknown})"
+                exit 1
+                ;;
+            esac
+          done
 
           sha256sum --check --strict sha256sums.txt
 
@@ -112,4 +115,5 @@ jobs:
           files: |
             pmg-ai-classifier-*.zip
             sha256sums.txt
+            bootstrap.sh
           generate_release_notes: true

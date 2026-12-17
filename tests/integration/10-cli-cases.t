@@ -87,9 +87,9 @@ sub _run_case {
         my @expected = sort @{ $case->{'expect'}{'symbols'} };
         is_deeply(\@observed, \@expected, 'exactly the expected classifier symbols fire');
 
-        # Scores: the default score is asserted for a fired symbol, absence for the other.
+        # Scores: the default score is asserted for a fired symbol, absence for the others.
         my $expect_scores = $case->{'expect'}{'scores'};
-        for my $symbol (qw(PMG_AI_SPAM_LOW PMG_AI_SPAM_HIGH)) {
+        for my $symbol (qw(PMG_AI_SPAM_CLEAN PMG_AI_SPAM_LOW PMG_AI_SPAM_HIGH)) {
             my $observed_score = effective_score($output, $symbol);
             if (exists $expect_scores->{$symbol}) {
                 is($observed_score, $expect_scores->{$symbol}, "$symbol carries its default score");

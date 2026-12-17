@@ -26,17 +26,23 @@ The line shape and field rules are specified in the
 
 ```
 2026-12-07T15:04:05Z message_id=a1b2c3d4e5f6g7h8i9j0k1l2 verdict=high probability=0.9400 latency_ms=812
-2026-12-07T15:04:09Z message_id=z9y8x7w6v5u4t3s2r1q0p9o8 verdict=clean probability=0.1200 latency_ms=644
+2026-12-07T15:04:09Z message_id=z9y8x7w6v5u4t3s2r1q0p9o8 verdict=clean probability=0.0500 latency_ms=644
 2026-12-07T15:04:12Z message_id=m0n1o2p3q4r5s6t7u8v9w0x1 verdict=fail_open latency_ms=5003 error=timeout
 ```
 
 - `verdict=high` added `PMG_AI_SPAM_HIGH`.
 - `verdict=low` added `PMG_AI_SPAM_LOW`.
 - `verdict=clean` means a usable probability came back below the low
-  threshold, so no symbol was added. This is a successful classification, not
-  a failure.
+  threshold. It added `PMG_AI_SPAM_CLEAN` only when the probability was
+  strictly below `clean_threshold`; in the gap from `clean_threshold` to
+  `low_threshold` it added no symbol. This is a successful classification,
+  not a failure.
 - `verdict=fail_open` means no symbol was added and the classifier did not get
   a usable answer. The `error=` field says why.
+
+The example `verdict=clean probability=0.0500` line is in the clean band and
+added `PMG_AI_SPAM_CLEAN`; a `verdict=clean` line with a probability at or
+above the default `0.10` clean threshold added nothing.
 
 `message_id` is a sanitized, truncated prefix of the Message-ID header.
 Search the PMG tracking centre for that prefix to find the message. The id is
@@ -59,6 +65,36 @@ replaced with single spaces and the result is capped at 350 characters, so it
 cannot forge a second log line. The separate `reasoning` field is never read or
 logged. The explanation is already part of every reply, so enabling it adds no
 API cost.
+
+## The clean band
+
+v0.1.5 defines three mutually exclusive symbols: `PMG_AI_SPAM_CLEAN` with
+default score `-2.0`, `PMG_AI_SPAM_LOW` with `2.0` and `PMG_AI_SPAM_HIGH` with
+`5.0`. On a genuine API result:
+
+- probability strictly below `clean_threshold` (default `0.10`): adds
+  `PMG_AI_SPAM_CLEAN` only,
+- probability at or above `clean_threshold` and below `low_threshold` (default
+  `0.70`): logs `verdict=clean` but adds no symbol,
+- probability at or above `low_threshold` and below `high_threshold` (default
+  `0.90`): adds `PMG_AI_SPAM_LOW` only,
+- probability at or above `high_threshold`: adds `PMG_AI_SPAM_HIGH` only,
+- any failure or non-genuine result: adds no symbol.
+
+The clean counter-score explicitly reverses the v0.1 planning decision to have
+no HAM/boost symbol. There is still no MED band and no other reputation boost
+rule. The `clean_threshold` key accepts numbers from 0 to 1 and must be
+strictly less than `low_threshold`; an invalid value fails open like any other
+config error. A value of `0` is accepted and means no message can be below the
+clean threshold, so the clean symbol never fires.
+
+The default `-2.0` is an ordinary SpamAssassin rule score. PMG Spam Detector
+custom scores load after the shipped `10-pmg-ai-classifier.cf` and can override
+it. A negative custom score entered in the GUI requires one manual verification
+at rollout: set the score in the web interface, then run
+`spamassassin --lint -D 2>&1 | grep -i pmg_ai_spam` on the node and confirm the
+effective score is the negative value you set. Changing scores across a cluster
+and rolling out nodes remain operator steps.
 
 ## Log rotation
 
@@ -188,15 +224,20 @@ the endpoint; the classifier will recover on its own once it can.
 
 The model returned a low probability, or the thresholds are too high for your
 mail. Look at the probability values on `clean` lines to see how close they
-sit to the low threshold, then tune thresholds or the symbol scores as
-described in [configuration.md](configuration.md).
+sit to the clean and low thresholds, then tune thresholds or the symbol scores
+as described in [configuration.md](configuration.md). Remember that a `clean`
+line only adds `PMG_AI_SPAM_CLEAN` below `clean_threshold`; in the gap to
+`low_threshold` it adds nothing.
 
 ### Unexpected scores on legitimate mail
 
 Find the message in the log by Message-ID prefix, read its probability, then
 either raise the low threshold or lower the `PMG_AI_SPAM_LOW` score in PMG
-Spam Detector. Remember that both symbols are ordinary SpamAssassin scores, so
-they combine with every other rule's score.
+Spam Detector. Remember that all three symbols are ordinary SpamAssassin
+scores, so they combine with every other rule's score. If legitimate mail is
+being over-rewarded by the clean counter-score, lower `clean_threshold`, or
+override the `PMG_AI_SPAM_CLEAN` score in the web interface and verify the
+negative GUI value once at rollout as described above.
 
 ### Turning it off quickly
 
@@ -218,4 +259,6 @@ is the supported off switch.
 - It does not keep statistics, a database or per sender reputation. The log is
   the record.
 - It does not sync between cluster nodes. Configuration and plugin files are
-  per node; only Spam Detector score overrides follow cluster sync.
+  per node; only Spam Detector score overrides follow cluster sync. Changing
+  those scores (including the clean symbol score) and rolling out nodes remain
+  operator steps.

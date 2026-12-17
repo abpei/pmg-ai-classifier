@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
-# Runs the P3a suite: static syntax and shell checks, the Perl unit suites under t/, the
-# SpamAssassin CLI integration cases on the clean-room fixtures, and the installer-facing lint
-# gate. Integration stages write sandbox production paths, so they refuse to run outside the P0
-# Docker sandbox.
+# Runs the P3a suite: static syntax, shell and contract-probe checks, the Perl unit suites under
+# t/, the SpamAssassin CLI integration cases on the clean-room fixtures, and the installer-facing
+# lint gate. Integration stages write sandbox production paths, so they refuse to run outside the
+# P0 Docker sandbox.
 
 set -uo pipefail
 
@@ -87,6 +87,7 @@ stage_static() {
 
     bash -n tests/run-tests.sh || rc=1
     bash -n install.sh || rc=1
+    bash -n bootstrap.sh || rc=1
 
     for script in sandbox/bin/sa sandbox/probes/*.sh; do
         bash -n "$script" || rc=1
@@ -99,12 +100,25 @@ stage_static() {
         fi
     done
 
+    for script in sandbox/probes/*.pl; do
+        if ! perl -c -Ilib "$script" >/dev/null 2>&1; then
+            printf 'perl -c failed: %s\n' "$script" >&2
+            rc=1
+        fi
+    done
+
     if command -v shellcheck >/dev/null 2>&1; then
-        shellcheck -s bash tests/run-tests.sh install.sh sandbox/probes/*.sh || rc=1
+        shellcheck -s bash tests/run-tests.sh install.sh bootstrap.sh sandbox/probes/*.sh || rc=1
         shellcheck -s sh sandbox/bin/sa || rc=1
     else
         printf 'SKIP: shellcheck is not installed\n'
     fi
+
+    # The docs/comment content probe and the three-source defaults sync probe need no root or
+    # sandbox access, so run them here to make both audit-contract gates part of every suite run.
+    printf '\n-- docs and defaults contract probes --\n'
+    bash sandbox/probes/docs-content-probe.sh || rc=1
+    perl sandbox/probes/defaults-sync-probe.pl || rc=1
 
     return "$rc"
 }

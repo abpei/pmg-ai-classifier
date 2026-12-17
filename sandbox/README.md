@@ -28,7 +28,13 @@ docker compose -f sandbox/docker-compose.yml exec -T sandbox perl /workspace/san
 docker compose -f sandbox/docker-compose.yml exec -T sandbox perl /workspace/sandbox/probes/logger-probe.pl
 docker compose -f sandbox/docker-compose.yml exec -T sandbox perl /workspace/sandbox/probes/plugin-probe.pl
 docker compose -f sandbox/docker-compose.yml exec -T sandbox bash /workspace/sandbox/probes/release-probe.sh
+docker compose -f sandbox/docker-compose.yml exec -T sandbox bash /workspace/sandbox/probes/bootstrap-probe.sh
+docker compose -f sandbox/docker-compose.yml exec -T sandbox bash /workspace/sandbox/probes/docs-content-probe.sh
+docker compose -f sandbox/docker-compose.yml exec -T sandbox perl /workspace/sandbox/probes/defaults-sync-probe.pl
 ```
+
+The docs-content and defaults-sync probes are host-safe (no root or sandbox paths), so
+`tests/run-tests.sh` also runs both in its static stage on unit, integration and full runs.
 
 The plugin probe installs the real entry module, every `PMG::AIClassifier::*`
 module and the shipped rules file into the production paths inside the
@@ -65,7 +71,18 @@ checks the archive shape itself: every node-facing file and the complete Perl
 payload must sit under `pmg-ai-classifier/`, and `t/`, `tests/`, `sandbox/`,
 `.github/` and `.gitignore` must be absent, with tampered archives proving an
 extra or missing file is rejected. Set `RELEASE_ASSET_ZIP` to a built asset to
-run the same checks against real packaging output.
+run the same checks against real packaging output. The node-facing allowlist is
+fixed at 17 files including `bootstrap.sh`, and both scripts must be executable.
+
+The bootstrap probe serves the same release-shaped archive from a loopback
+mirror and drives `bootstrap.sh` end to end. It proves tokenless latest-tag
+resolution and pinned-tag fetching, checksum verification before extraction or
+execution, fresh-node selection of `install.sh install` versus existing-install
+selection of `install.sh update` through installer status, and atomic creation
+or replacement of the persistent installer copy, including running from that
+path itself. A checksum mismatch archive carries a trapping installer and the
+probe proves it is never executed and leaves the installation and persistent
+copy byte-for-byte unchanged.
 
 The client probe runs a loopback HTTP server inside the container and drives the
 real `LWP::UserAgent` path, so it verifies the request shape, the sentinel
@@ -92,7 +109,8 @@ gates.
 - `bin/sa`: SpamAssassin wrapper pinned to the PMG site config directory.
 - `probes/`: environment report, load-order probe, ownership probe, LWP timeout
   probe, installer probe, client probe, breaker probe, logger probe, plugin
-  entry probe, release fetch probe.
+  entry probe, release fetch probe, bootstrap probe, docs content probe,
+  defaults sync probe.
 
 ## Notes
 

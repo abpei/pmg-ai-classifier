@@ -31,6 +31,10 @@ Flags:
 | `--seeded-faults` | prove that deliberately damaged fixtures make the suite fail |
 
 A stage failure never aborts the remaining stages; the runner exits non-zero if any stage failed.
+The static stage also runs `sandbox/probes/docs-content-probe.sh` and
+`sandbox/probes/defaults-sync-probe.pl`; both are host-safe, so the unit, integration and full
+runs execute the documentation/comment content assertions and the three-source defaults
+synchronization assertions.
 The integration stages refuse to run on a systemd host or as a non-root user, because they write
 the sandbox production paths and then restore every file they touched.
 
@@ -38,7 +42,7 @@ the sandbox production paths and then restore every file they touched.
 
 | Path | Purpose |
 |---|---|
-| `run-tests.sh` | Stage runner: static checks, `prove` on `t/`, integration cases, lint gate |
+| `run-tests.sh` | Stage runner: static checks, docs-content and defaults-sync contract probes, `prove` on `t/`, integration cases, lint gate |
 | `seed-faults.pl` | Copies the fixture tree, damages one thing, and requires a failing exit |
 | `lib/TestEnv.pm` | Temp-aware install/restore, frozen config writer, CLI and log parsers |
 | `lib/StubServer.pm` | Loopback OpenRouter stub keyed on a marker in the request body |

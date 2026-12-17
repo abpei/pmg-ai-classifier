@@ -5,8 +5,9 @@ SpamAssassin plugin with a bash installer.
 
 The plugin sends a bounded evidence extract of each message to an OpenRouter
 chat completions endpoint, reads the spam probability the model states on its
-final line, and maps that probability to one of two SpamAssassin symbols. Mail
-delivery never depends on the classifier: every failure mode fails open.
+final line, and maps that probability to one of three SpamAssassin symbols (or
+none). Mail delivery never depends on the classifier: every failure mode fails
+open.
 
 Status: production implementation, distributed through GitHub releases. Each
 tagged release is published after review and separate approval.
@@ -47,12 +48,12 @@ For each message that SpamAssassin scans, the plugin:
    parameter.
 3. Parses the last sentinel in the reply (a legacy JSON `probability` field is
    accepted only when no sentinel appears at all).
-4. Adds `PMG_AI_SPAM_HIGH`, `PMG_AI_SPAM_LOW` or nothing, according to the
-   probability and the configured thresholds.
+4. Adds `PMG_AI_SPAM_HIGH`, `PMG_AI_SPAM_LOW`, `PMG_AI_SPAM_CLEAN` or nothing,
+   according to the probability and the configured thresholds.
 5. Appends one line to the classifier log.
 
 One message costs at most one API call and produces at most one log line. The
-second symbol's eval test reuses the cached outcome of the first.
+remaining symbol eval tests reuse the cached outcome of the first.
 
 The plugin is a SpamAssassin plugin, not a daemon or a sidecar. SpamAssassin's
 existing rule evaluation, scoring and PMG handling do the rest.
@@ -63,15 +64,29 @@ existing rule evaluation, scoring and PMG handling do the rest.
 |---|---|---|
 | `PMG_AI_SPAM_HIGH` | 5.0 | probability at or above `high_threshold` |
 | `PMG_AI_SPAM_LOW` | 2.0 | probability at or above `low_threshold` and below `high_threshold` |
-| none | n/a | probability below `low_threshold`, or any failure |
+| `PMG_AI_SPAM_CLEAN` | -2.0 | probability strictly below `clean_threshold` on a genuine API result |
+| none | n/a | probability at or above `clean_threshold` and below `low_threshold`, or any failure |
 
-Exactly one symbol can fire for a message. There is no third symbol, no symbol
-below the low threshold, and no ham or reputation boost rule.
+The three symbol bands are mutually exclusive and at most one symbol can fire
+for a message. The clean band is the probability strictly below `clean_threshold`
+(default `0.10`) on a genuine API result. In the gap from `clean_threshold` up
+to `low_threshold` the log still reports `verdict=clean`, but no symbol is
+added. Every fail-open path adds no symbol at all.
 
-Both scores are SpamAssassin scores and can be overridden. The rules file
+The clean counter-score explicitly reverses the v0.1 planning decision to have
+no HAM/boost symbol. v0.1.5 deliberately adds one negative clean cost symbol;
+there is still no MED band and no other reputation boost rule.
+
+All three scores are SpamAssassin scores and can be overridden. The rules file
 `10-pmg-ai-classifier.cf` sets the defaults; PMG's Spam Detector custom scores
 are written to a file that loads later, so a score set in the PMG web
-interface wins. See [docs/configuration.md](docs/configuration.md).
+interface wins, including an override of the `-2.0` default for
+`PMG_AI_SPAM_CLEAN`. A negative custom score entered in the GUI requires one
+manual verification at rollout: set the score in the web interface, then run
+`spamassassin --lint -D 2>&1 | grep -i pmg_ai_spam` on the node and confirm the
+effective score is the negative value you set. Changing scores across a PMG
+cluster and rolling out nodes remain operator steps. See
+[docs/configuration.md](docs/configuration.md).
 
 ## Fail-open philosophy
 
@@ -102,7 +117,7 @@ message
   -> circuit breaker (refuse without traffic while open)
   -> OpenRouter chat completion (configured model, max_tokens, timeout)
   -> sentinel parse: last spam probability, percent normalized, 0..1
-  -> threshold compare: HIGH, LOW, or nothing
+  -> threshold compare: HIGH, LOW, CLEAN, or nothing
   -> one log line
 ```
 
@@ -167,14 +182,16 @@ test so a future pattern change is a deliberate decision.
 
 ## Release assets
 
-Each tag publishes two assets: `pmg-ai-classifier-<tag>.zip` and
-`sha256sums.txt`, whose checksum the installer verifies before extracting.
+Each tag publishes `pmg-ai-classifier-<tag>.zip`, `sha256sums.txt` and
+`bootstrap.sh`. The checksum of the zip is verified by the installer before
+extracting; the archive also carries `bootstrap.sh`, and the documented
+bootstrap one-liner fetches that script directly from the release download URL.
 
 The zip is built from an explicit node-facing allowlist, not from the whole
 tagged tree. Under the `pmg-ai-classifier/` top-level directory it carries
 exactly these files:
 
-- `install.sh`
+- `install.sh` and `bootstrap.sh`
 - the complete Perl payload: `lib/PMG/AIClassifier.pm` plus the six modules
   under `lib/PMG/AIClassifier/` (`Breaker.pm`, `Client.pm`, `Config.pm`,
   `Evidence.pm`, `Logger.pm`, `Sentinel.pm`)
@@ -195,6 +212,31 @@ are there for the person installing.
 
 The installer is a single bash script with four subcommands. Installation is
 per node by design: it never joins, changes or syncs a PMG cluster.
+
+On a node with outbound HTTPS access, the bootstrap script can install or
+self-update directly from the latest release. Run it as root:
+
+```bash
+wget -qO- https://github.com/abpei/pmg-ai-classifier/releases/latest/download/bootstrap.sh | bash
+```
+
+Pin a release tag with `--release-tag`:
+
+```bash
+wget -qO- https://github.com/abpei/pmg-ai-classifier/releases/latest/download/bootstrap.sh | bash -s -- --release-tag vX.Y.Z
+```
+
+The bootstrap resolves the latest tag without a token, downloads the release
+zip and `sha256sums.txt` into temporary storage, verifies the zip checksum
+before extracting or executing anything from the archive, runs the extracted
+installer as `install` on a fresh node or `update` on an existing installation,
+and after success atomically replaces the persistent installer copy using a
+temporary file and `mv`. Its trust model is TLS to GitHub plus repository
+integrity and a checksum-verified zip, with no independent signature. A failed
+download, a missing or ambiguous checksum entry, or a checksum mismatch stops
+before any installation file is modified.
+
+The underlying installer commands are:
 
 ```bash
 # Install the latest GitHub release (tokenless: no GitHub account or token)
@@ -230,8 +272,10 @@ What `install` does, in order:
    runs the Perl module gate.
 3. Creates `/etc/pmg-ai-classifier`, the state directory and the log file.
 4. Writes `/etc/pmg-ai-classifier/config.json` from the shipped template with
-   the API key, only when no valid config exists. An existing config is kept
-   unchanged.
+   the API key, only when no valid config exists. An existing config keeps every
+   existing byte and value; any missing documented keys are appended with their
+   documented defaults (including `clean_threshold` `0.10`), and the merged file
+   is installed `root:pmg-smtp-filter` mode 0640.
 5. Installs the plugin modules under `/usr/share/perl5/PMG/` and the rules
    file at `/etc/mail/spamassassin/10-pmg-ai-classifier.cf`.
 6. Runs the ownership gate: config `root:pmg-smtp-filter` mode 0640, log
@@ -247,10 +291,14 @@ What `install` does, in order:
    untouched.
 8. Restarts `pmg-smtp-filter` (or the command given with `--restart-cmd`).
 
-`update` replaces only the payload, keeps the existing config and API key,
+`update` replaces only the payload, keeps the existing config values and API
+key while appending any missing documented config keys with their defaults,
 re-checks the host CLI before replacing any file, runs the same ownership and
 lint gates, and rolls back on a lint failure. It installs no packages, so a
-missing CLI is a hard stop rather than something the update repairs.
+missing CLI is a hard stop rather than something the update repairs. After a
+successful update it also replaces the persistent installer copy recorded in
+the manifest or at `/usr/local/sbin/pmg-ai-classifier` when that path resolves,
+atomically through a temporary file and `mv`.
 `uninstall` removes the plugin, rules and logrotate files, keeps the config
 (the key) and the log, and restarts the service. It is safe to run repeatedly.
 
@@ -277,7 +325,8 @@ falls back to the default in the table.
 | `model` | `qwen/qwen4-35b-a3b` | Model identifier sent to OpenRouter. |
 | `timeout_seconds` | `8` | LWP inactivity timeout for one call, in seconds. Positive number. The default is defined once in `Config.pm` and the client reads it from `Config->defaults`, so there is a single Perl source for the value. This is not a wall clock cap; see [Troubleshooting](#troubleshooting). |
 | `max_tokens` | `400` | Reply token budget. Positive integer. The sentinel line is short, so a small budget is enough. |
-| `low_threshold` | `0.70` | Probability at or above which `PMG_AI_SPAM_LOW` fires. Number from 0 to 1. Must not exceed `high_threshold`. |
+| `clean_threshold` | `0.10` | Probability strictly below which `PMG_AI_SPAM_CLEAN` fires on a genuine API result. Number from 0 to 1 and strictly less than `low_threshold`. |
+| `low_threshold` | `0.70` | Probability at or above which `PMG_AI_SPAM_LOW` fires. Number from 0 to 1. Must not exceed `high_threshold` and must be greater than `clean_threshold`. |
 | `high_threshold` | `0.90` | Probability at or above which `PMG_AI_SPAM_HIGH` fires instead. Number from 0 to 1. |
 | `include_body` | `false` | When `true`, the full message body is included in the payload (up to the payload cap) instead of the excerpt. This sends the full body off the host. Boolean. |
 | `max_body_chars` | `3000` | Body excerpt length in characters when `include_body` is false. Positive integer. |
@@ -301,7 +350,7 @@ Rules the loader applies:
 A template with every key and the default values is shipped as
 `etc/config.json.example`.
 
-How to edit safely, and how to override the two scores in PMG Spam Detector,
+How to edit safely, and how to override the three scores in PMG Spam Detector,
 is documented in [docs/configuration.md](docs/configuration.md).
 
 ## Log format
@@ -317,7 +366,9 @@ One human readable line per classification is appended to `log_path`:
   ASCII only, truncated to 24 characters. It is a prefix that can be matched
   against the PMG tracking centre.
 - `verdict` is `high`, `low`, `clean` (a probability below the low threshold)
-  or `fail_open`.
+  or `fail_open`. A `clean` verdict adds `PMG_AI_SPAM_CLEAN` only when the
+  probability is strictly below `clean_threshold`; in the gap from
+  `clean_threshold` to `low_threshold` it adds no symbol.
 - `probability` appears only when a probability is known, with four decimals.
 - `latency_ms` is always present: the measured wall clock duration of the API
   call, not the configured timeout.
@@ -328,7 +379,7 @@ Example lines:
 
 ```
 2026-12-07T15:04:05Z message_id=a1b2c3d4e5f6g7h8i9j0k1l2 verdict=high probability=0.9400 latency_ms=812
-2026-12-07T15:04:09Z message_id=z9y8x7w6v5u4t3s2r1q0p9o8 verdict=clean probability=0.1200 latency_ms=644
+2026-12-07T15:04:09Z message_id=z9y8x7w6v5u4t3s2r1q0p9o8 verdict=clean probability=0.0500 latency_ms=644
 2026-12-07T15:04:12Z message_id=m0n1o2p3q4r5s6t7u8v9w0x1 verdict=fail_open latency_ms=5003 error=timeout
 ```
 
@@ -358,6 +409,14 @@ By default the payload contains:
 `To`, `Cc`, `Bcc`, `Received`, `Authentication-Results` and every other `X-`
 header are deliberately excluded: the recipient list and internal relaying
 information never reach the third party API.
+
+Because the evidence extract leaves the host for every classified message,
+and mail content is sensitive, prefer a local LLM served behind an
+OpenAI-compatible endpoint, or a provider contractually committed to zero
+data retention and no-training terms. The `openrouter_url` key accepts any
+compatible base URL, so a local server such as llama.cpp or vLLM works
+unchanged. This is a recommendation, not a requirement: the plugin is
+endpoint-agnostic by design.
 
 With `include_body` set to `true`, the **full message body leaves the host**
 (up to the hard 12000 character payload cap). Enable it only for mail whose
@@ -424,9 +483,12 @@ sentinel, not the status, decides the verdict.
 
 ### The classifier is too aggressive or too quiet
 
-Tune the scores in PMG Spam Detector custom scores, or change
-`low_threshold`/`high_threshold` in the config file. Score overrides do not
-need a reinstall; threshold edits take effect on the next message. See
+Tune the scores in PMG Spam Detector custom scores for all three symbols, or
+change `clean_threshold`, `low_threshold` and `high_threshold` in the config
+file. Score overrides do not need a reinstall; threshold edits take effect on
+the next message. If you set a negative custom score for `PMG_AI_SPAM_CLEAN`
+in the GUI, verify the effective score once on the node with
+`spamassassin --lint -D 2>&1 | grep -i pmg_ai_spam`. See
 [docs/configuration.md](docs/configuration.md).
 
 ### Mail flow
@@ -439,7 +501,8 @@ unreachable or failing classifier only adds log lines and no score.
 
 - Per-node installation. PMG cluster sync does not carry plugin files, so every
   node in a cluster needs its own install. Score tuning in Spam Detector custom
-  scores is the part that follows cluster sync.
+  scores is the part that follows cluster sync. Cluster score changes (including
+  the `PMG_AI_SPAM_CLEAN` score) and node rollout remain operator steps.
 - Uninstalling or migrating any previously installed AI filter plugin is a
   manual operator step and out of scope. Remove it before installing this one
   so the two do not both score messages.

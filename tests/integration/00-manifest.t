@@ -18,7 +18,7 @@ use Test::More;
 use TestEnv qw(fixtures_root fixture_path cases_path read_text);
 
 # Symbols and error categories the suite is allowed to expect, taken from the frozen decisions.
-my %ALLOWED_SYMBOL = map { $_ => 1 } qw(PMG_AI_SPAM_LOW PMG_AI_SPAM_HIGH);
+my %ALLOWED_SYMBOL = map { $_ => 1 } qw(PMG_AI_SPAM_CLEAN PMG_AI_SPAM_LOW PMG_AI_SPAM_HIGH);
 my %ALLOWED_VERDICT = map { $_ => 1 } qw(low high clean fail_open);
 my %ALLOWED_ERROR = map { $_ => 1 } qw(
     unavailable timeout rate_limited unusable_response auth_error circuit_open plugin_error
@@ -112,7 +112,7 @@ for my $case (@{$cases}) {
 }
 is_deeply(\@bad_marker, [], 'every case marker appears exactly once in its mail fixture');
 
-# Expectations must stay inside the frozen vocabulary: two symbols, four verdicts, known errors.
+# Expectations must stay inside the frozen vocabulary: three symbols, four verdicts, known errors.
 my @bad_expect;
 for my $case (@{$cases}) {
     next unless ref $case eq 'HASH' && ref $case->{'expect'} eq 'HASH';
@@ -124,7 +124,7 @@ for my $case (@{$cases}) {
 
     my $scores = ref $expect->{'scores'} eq 'HASH' ? $expect->{'scores'} : {};
     push @bad_expect, "$id scores"
-        if grep { !$ALLOWED_SYMBOL{$_} || !defined $scores->{$_} || $scores->{$_} !~ /\A[0-9]+\.[0-9]\z/ }
+        if grep { !$ALLOWED_SYMBOL{$_} || !defined $scores->{$_} || $scores->{$_} !~ /\A-?[0-9]+\.[0-9]\z/ }
         keys %{$scores};
     push @bad_expect, "$id score-symbol-gap"
         if join(',', sort keys %{$scores}) ne join(',', sort @{$symbols});
@@ -145,8 +145,15 @@ for my $case (@{$cases}) {
             if !defined $expect->{'probability'}
             || $expect->{'probability'} !~ /\A(?:0|1|0?\.[0-9]+)\z/;
         push @bad_expect, "$id error-present" if defined $expect->{'error'};
-        push @bad_expect, "$id symbol-missing" unless @{$symbols} || $expect->{'verdict'} eq 'clean';
-        push @bad_expect, "$id symbol-unexpected" if @{$symbols} && $expect->{'verdict'} eq 'clean';
+        # A clean verdict may fire CLEAN in the clean band or no symbol in the clean/low gap;
+        # the low and high verdicts must fire their own symbol.
+        if ($expect->{'verdict'} eq 'clean') {
+            push @bad_expect, "$id symbol-unexpected"
+                if grep { $_ ne 'PMG_AI_SPAM_CLEAN' } @{$symbols};
+        }
+        else {
+            push @bad_expect, "$id symbol-missing" unless @{$symbols};
+        }
     }
 
     # One message must cost exactly one API call.

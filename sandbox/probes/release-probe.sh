@@ -142,6 +142,7 @@ build_tree() {
     local root=$1 marker=$2 skip_plugin=${3:-0}
     mkdir -p "$root/lib/PMG/AIClassifier" "$root/etc/logrotate.d" "$root/docs"
     cp -p "$REPO_ROOT/install.sh" "$root/install.sh"
+    cp -p "$REPO_ROOT/bootstrap.sh" "$root/bootstrap.sh"
     cp -p "$REPO_ROOT/LICENSE" "$root/LICENSE"
     cp -p "$REPO_ROOT/README.md" "$root/README.md"
     cp -p "$REPO_ROOT/etc/10-pmg-ai-classifier.cf" "$root/etc/10-pmg-ai-classifier.cf"
@@ -164,6 +165,7 @@ build_tree() {
 release_fixed_entries() {
     printf '%s\n' \
         install.sh \
+        bootstrap.sh \
         LICENSE \
         README.md \
         etc/10-pmg-ai-classifier.cf \
@@ -257,13 +259,15 @@ release_shape_errors() {
         esac
     done <"$dir/actual"
 
-    # The installer runs straight from the unpacked asset, so its executable bit matters.
-    mode=$(unzip -Z "$zip" | awk -v target="$topdir/install.sh" '$NF == target { print $1; exit }')
-    case $mode in
-        -rwx*) ;;
-        '') printf 'install.sh missing from archive\n' >>"$violations" ;;
-        *) printf 'install.sh is not executable (mode %s)\n' "$mode" >>"$violations" ;;
-    esac
+    # The scripts run straight from the unpacked asset, so their executable bits matter.
+    for script in install.sh bootstrap.sh; do
+        mode=$(unzip -Z "$zip" | awk -v target="$topdir/$script" '$NF == target { print $1; exit }')
+        case $mode in
+            -rwx*) ;;
+            '') printf '%s missing from archive\n' "$script" >>"$violations" ;;
+            *) printf '%s is not executable (mode %s)\n' "$script" "$mode" >>"$violations" ;;
+        esac
+    done
 
     if [[ -s $violations ]]; then
         LC_ALL=C sort -u "$violations"
@@ -434,6 +438,42 @@ prepare_release_fixtures() {
     zip_tree "$incomplete" "$DIST/incomplete/v0.1.0/pmg-ai-classifier-v0.1.0.zip"
     write_checksums "$DIST/incomplete/v0.1.0" pmg-ai-classifier-v0.1.0.zip
 
+    # Unsafe archives with valid checksums: a zip whose symlink entry is followed by a nested
+    # file beneath the link, a tar.gz carrying a hardlink, and a zip with a traversal entry.
+    local unsafe="$WORK_DIR/unsafe"
+    mkdir -p "$unsafe/symlink" "$unsafe/symlink-nested/$PACKAGE_DIR/escape" "$WORK_DIR/escape-target"
+    cp -a "$v1" "$unsafe/symlink/$PACKAGE_DIR"
+    cat >"$unsafe/symlink/$PACKAGE_DIR/install.sh" <<TRAP
+#!/usr/bin/env bash
+# Unsafe archive trap: any execution proves verification was bypassed.
+printf 'executed\n' >>'$WORK_DIR/executed.marker'
+exit 0
+TRAP
+    chmod 0755 "$unsafe/symlink/$PACKAGE_DIR/install.sh"
+    ln -s "$WORK_DIR/escape-target" "$unsafe/symlink/$PACKAGE_DIR/escape"
+    printf 'escaped through symlink\n' >"$unsafe/symlink-nested/$PACKAGE_DIR/escape/pwned.txt"
+    mkdir -p "$DIST/symlink/v0.1.3"
+    ( cd "$unsafe/symlink" && zip -qry "$DIST/symlink/v0.1.3/pmg-ai-classifier-v0.1.3.zip" "$PACKAGE_DIR" )
+    ( cd "$unsafe/symlink-nested" && zip -qr "$DIST/symlink/v0.1.3/pmg-ai-classifier-v0.1.3.zip" "$PACKAGE_DIR" )
+    write_checksums "$DIST/symlink/v0.1.3" pmg-ai-classifier-v0.1.3.zip
+
+    mkdir -p "$unsafe/hardlink"
+    cp -a "$v2" "$unsafe/hardlink/$PACKAGE_DIR"
+    ln "$unsafe/hardlink/$PACKAGE_DIR/install.sh" "$unsafe/hardlink/$PACKAGE_DIR/hardlinked-install.sh"
+    mkdir -p "$DIST/hardlink/v0.1.4"
+    tar_tree "$unsafe/hardlink/$PACKAGE_DIR" "$DIST/hardlink/v0.1.4/pmg-ai-classifier-v0.1.4.tar.gz"
+    write_checksums "$DIST/hardlink/v0.1.4" pmg-ai-classifier-v0.1.4.tar.gz
+
+    mkdir -p "$DIST/badentry/v0.1.5"
+    perl -MIO::Compress::Zip -e '
+        my $out = shift @ARGV;
+        my $z = IO::Compress::Zip->new($out, Name => q{../pwned-release.txt})
+            or die $IO::Compress::Zip::ZipError;
+        print {$z} "escaped through traversal\n";
+        close $z or die $IO::Compress::Zip::ZipError;
+    ' "$DIST/badentry/v0.1.5/pmg-ai-classifier-v0.1.5.zip"
+    write_checksums "$DIST/badentry/v0.1.5" pmg-ai-classifier-v0.1.5.zip
+
     # Slim-shape negatives: each tampered copy must be refused by the shape checker, proving it
     # detects unexpected and excluded packaged files and not merely missing ones.
     local tamper="$WORK_DIR/tampered"
@@ -476,6 +516,11 @@ prepare_release_fixtures() {
     cp -a "$v1" "$tamper/noexec/pmg-ai-classifier"
     chmod 0644 "$tamper/noexec/pmg-ai-classifier/install.sh"
     zip_tree "$tamper/noexec/pmg-ai-classifier" "$tamper/pmg-ai-classifier-v0.1.0-noexec.zip"
+
+    mkdir -p "$tamper/noexec-bootstrap"
+    cp -a "$v1" "$tamper/noexec-bootstrap/pmg-ai-classifier"
+    chmod 0644 "$tamper/noexec-bootstrap/pmg-ai-classifier/bootstrap.sh"
+    zip_tree "$tamper/noexec-bootstrap/pmg-ai-classifier" "$tamper/pmg-ai-classifier-v0.1.0-noexec-bootstrap.zip"
 }
 
 # Writes the loopback mirror: a static docroot server that records every request and
@@ -632,6 +677,28 @@ printf '== release probe: slim asset shape ==\n'
 V1_ZIP="$DIST/download/v0.1.0/pmg-ai-classifier-v0.1.0.zip"
 assert_asset_name "$V1_ZIP" 'slim fixture'
 assert_shape_accepted 'slim fixture matches the node-facing allowlist exactly' "$V1_ZIP"
+allowlist_count=$(release_expected_entries | wc -l)
+if [[ $allowlist_count -eq 17 ]]; then
+    pass 'node-facing allowlist carries exactly 17 files'
+else
+    fail 'node-facing allowlist carries exactly 17 files' "found $allowlist_count"
+fi
+
+# The documented bootstrap one-liner fetches bootstrap.sh directly from the release download URL,
+# so the release workflow must publish it beside the zip and the checksum file.
+release_workflow="$REPO_ROOT/.github/workflows/release.yml"
+published_assets=$(awk '
+    /^[[:space:]]*files:[[:space:]]*\|[[:space:]]*$/ { capture = 1; next }
+    capture && /^[[:space:]]*[A-Za-z0-9_-]+:/ { capture = 0 }
+    capture { print }
+' "$release_workflow" 2>/dev/null || true)
+for asset in bootstrap.sh sha256sums.txt 'pmg-ai-classifier-*.zip'; do
+    if grep -qF -- "$asset" <<<"$published_assets"; then
+        pass "release workflow publishes direct asset: $asset"
+    else
+        fail "release workflow publishes direct asset: $asset"
+    fi
+done
 assert_checksum_asset 'slim fixture' "$DIST/download/v0.1.0/sha256sums.txt" 'pmg-ai-classifier-v0.1.0.zip'
 
 # Every fixed node-facing file ships under the pmg-ai-classifier/ root.
@@ -674,6 +741,8 @@ assert_shape_rejected 'shape checker flags a missing operator doc' \
     "$TAMPER/pmg-ai-classifier-v0.1.0-missing-doc.zip" 'missing: docs/operations.md'
 assert_shape_rejected 'shape checker flags a non-executable installer' \
     "$TAMPER/pmg-ai-classifier-v0.1.0-noexec.zip" 'install.sh is not executable'
+assert_shape_rejected 'shape checker flags a non-executable bootstrap' \
+    "$TAMPER/pmg-ai-classifier-v0.1.0-noexec-bootstrap.zip" 'bootstrap.sh is not executable'
 assert_shape_rejected 'shape checker flags an entry outside the package root' \
     "$TAMPER/pmg-ai-classifier-v0.1.0-outside.zip" 'outside top directory: stray.txt'
 
@@ -708,6 +777,11 @@ assert_output_contains 'require --from-release'
 invoke bash "$INSTALLER" update --from-release --release-tag '../evil'
 if ((RC == 2)); then pass 'path-like release tag rejected'; else fail 'path-like release tag rejected' "rc=$RC"; fi
 assert_output_contains 'invalid --release-tag'
+
+invoke bash "$INSTALLER" update --from-release --release-tag=
+if ((RC == 2)); then pass 'empty attached release tag rejected'; else fail 'empty attached release tag rejected' "rc=$RC output=$OUTPUT"; fi
+assert_output_contains 'empty --release-tag'
+assert_output_contains 'install.sh: error: empty --release-tag'
 
 invoke bash "$INSTALLER" update --from-release --release-api-url 'ftp://mirror.invalid/latest'
 if ((RC == 2)); then pass 'non-http release URL rejected'; else fail 'non-http release URL rejected' "rc=$RC"; fi
@@ -821,8 +895,25 @@ assert_sha_unchanged "$PLUGIN_FILE" "$PLUGIN_SHA"
 invoke bash "$INSTALLER" update --from-release --skip-deps --restart-cmd "$RESTART_STUB" \
     --release-api-url "$BASE$API_LATEST" --release-download-base "$BASE/garbage"
 if ((RC == 1)); then pass 'corrupt archive aborts update'; else fail 'corrupt archive aborts update' "rc=$RC output=$OUTPUT"; fi
-assert_output_contains 'failed to extract'
+assert_output_contains 'refusing to extract'
+assert_output_contains 'archive verification failed'
 assert_sha_unchanged "$PLUGIN_FILE" "$PLUGIN_SHA"
+
+# Unsafe archive entries: symlink plus nested file, hardlink, and path traversal.
+for unsafe_case in 'v0.1.3:symlink' 'v0.1.4:hardlink' 'v0.1.5:badentry'; do
+    unsafe_tag=${unsafe_case%%:*}
+    unsafe_base=${unsafe_case##*:}
+    invoke bash "$INSTALLER" update --from-release --release-tag "$unsafe_tag" --skip-deps \
+        --restart-cmd "$RESTART_STUB" --release-download-base "$BASE/$unsafe_base"
+    if ((RC == 1)); then pass "unsafe archive ($unsafe_base) rejected"; else fail "unsafe archive ($unsafe_base) rejected" "rc=$RC output=$OUTPUT"; fi
+    assert_output_contains 'refusing to extract'
+    assert_output_contains 'archive verification failed'
+    assert_output_contains 'was not touched'
+    assert_sha_unchanged "$PLUGIN_FILE" "$PLUGIN_SHA"
+    assert_sha_unchanged "$RULES_FILE" "$RULES_SHA"
+done
+assert_absent "$WORK_DIR/executed.marker"
+assert_absent "$WORK_DIR/escape-target/pwned.txt"
 
 # Archive without the plugin tree.
 invoke bash "$INSTALLER" update --from-release --skip-deps --restart-cmd "$RESTART_STUB" \

@@ -26,8 +26,8 @@
       "status": 200,
       "config": {},
       "expect": {
-        "symbols": [],
-        "scores": {},
+        "symbols": ["PMG_AI_SPAM_CLEAN"],
+        "scores": {"PMG_AI_SPAM_CLEAN": "-2.0"},
         "verdict": "clean",
         "probability": 0.02,
         "error": null,

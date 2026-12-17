@@ -12,7 +12,7 @@ use Fcntl qw(:mode);
 use JSON::PP ();
 use Scalar::Util qw(looks_like_number);
 
-our $VERSION = '0.1.0';
+our $VERSION = '0.1.5';
 
 # Stringifying the object always yields the redacted summary, so accidental interpolation cannot leak the key.
 use overload '""' => sub { $_[0]->to_string }, fallback => 1;
@@ -29,6 +29,7 @@ my %DEFAULTS = (
     'model'             => 'qwen/qwen4-35b-a3b',
     'timeout_seconds'   => 8,
     'max_tokens'        => 400,
+    'clean_threshold'   => 0.10,
     'low_threshold'     => 0.70,
     'high_threshold'    => 0.90,
     'include_body'      => 0,
@@ -42,7 +43,7 @@ my %DEFAULTS = (
 my %INTEGER_KEYS = map { $_ => 1 } qw(max_tokens max_body_chars max_header_chars);
 
 # Keys whose values are probabilities in the closed unit interval.
-my %THRESHOLD_KEYS = map { $_ => 1 } qw(low_threshold high_threshold);
+my %THRESHOLD_KEYS = map { $_ => 1 } qw(clean_threshold low_threshold high_threshold);
 
 # Keys whose values are JSON booleans or the numbers 0 and 1 only.
 my %BOOLEAN_KEYS = map { $_ => 1 } qw(include_body log_explanation);
@@ -190,6 +191,7 @@ sub to_string {
     push @parts, 'openrouter_url=' . $v->{'openrouter_url'};
     push @parts, 'timeout_seconds=' . $v->{'timeout_seconds'};
     push @parts, 'max_tokens=' . $v->{'max_tokens'};
+    push @parts, 'clean_threshold=' . $v->{'clean_threshold'};
     push @parts, 'low_threshold=' . $v->{'low_threshold'};
     push @parts, 'high_threshold=' . $v->{'high_threshold'};
     push @parts, 'include_body=' . ($v->{'include_body'} ? 1 : 0);
@@ -212,6 +214,7 @@ sub openrouter_url    { return $_[0]->get('openrouter_url') }
 sub model             { return $_[0]->get('model') }
 sub timeout_seconds   { return $_[0]->get('timeout_seconds') }
 sub max_tokens        { return $_[0]->get('max_tokens') }
+sub clean_threshold   { return $_[0]->get('clean_threshold') }
 sub low_threshold     { return $_[0]->get('low_threshold') }
 sub high_threshold    { return $_[0]->get('high_threshold') }
 sub max_body_chars    { return $_[0]->get('max_body_chars') }
@@ -351,6 +354,10 @@ sub _validate {
 
     if (!@problems && $values{'low_threshold'} > $values{'high_threshold'}) {
         push @problems, 'low_threshold must not exceed high_threshold';
+    }
+
+    if (!@problems && $values{'clean_threshold'} >= $values{'low_threshold'}) {
+        push @problems, 'clean_threshold must be less than low_threshold';
     }
 
     if (@problems) {
@@ -570,7 +577,8 @@ C<openrouter_api_key> is absent, null or empty.
 =item C<invalid_config>
 
 Any other validation failure: a non-object document, a wrong type, an
-out-of-range number, C<low_threshold> greater than C<high_threshold>, a file
+out-of-range number, C<low_threshold> greater than C<high_threshold>,
+C<clean_threshold> greater than or equal to C<low_threshold>, a file
 larger than 1048576 bytes, or a path that is not a regular file. The detail
 names the offending keys but never echoes their values.
 
@@ -601,6 +609,8 @@ Optional, with the default shown:
 
 =item C<max_tokens> - 400
 
+=item C<clean_threshold> - 0.10
+
 =item C<low_threshold> - 0.70
 
 =item C<high_threshold> - 0.90
@@ -618,7 +628,8 @@ Optional, with the default shown:
 =back
 
 Unknown keys are ignored so a newer config file stays loadable on an older
-install. Explicit null means "use the default". Thresholds accept 0 to 1 and
+install. Explicit null means "use the default". Thresholds accept 0 to 1,
+C<clean_threshold> must be less than C<low_threshold>, and
 C<low_threshold> must not exceed C<high_threshold>. A file larger than 1048576
 bytes is refused as C<invalid_config> instead of being slurped into a mail
 filter process.
@@ -664,8 +675,8 @@ Hashref copy of the effective settings without the API key.
 One-line redacted rendering, also used by the string overload.
 
 =item C<openrouter_url>, C<model>, C<timeout_seconds>, C<max_tokens>,
-C<low_threshold>, C<high_threshold>, C<include_body>, C<log_explanation>,
-C<max_body_chars>, C<max_header_chars>, C<log_path>
+C<clean_threshold>, C<low_threshold>, C<high_threshold>, C<include_body>,
+C<log_explanation>, C<max_body_chars>, C<max_header_chars>, C<log_path>
 
 Named accessors for the validated values.
 

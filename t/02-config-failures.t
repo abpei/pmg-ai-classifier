@@ -95,6 +95,10 @@ my @invalid_cases = (
     ['low above one',         { low_threshold => 1.5 },                        qr/low_threshold/],
     ['high below zero',       { high_threshold => -0.1 },                      qr/high_threshold/],
     ['threshold text',        { low_threshold => 'high' },                     qr/low_threshold/],
+    ['clean above one',       { clean_threshold => 1.5 },                      qr/clean_threshold/],
+    ['clean below zero',      { clean_threshold => -0.1 },                     qr/clean_threshold/],
+    ['clean garbage',         { clean_threshold => 'garbage' },                qr/clean_threshold/],
+    ['clean array',           { clean_threshold => [0.1] },                    qr/clean_threshold/],
     ['url not http',          { openrouter_url => 'ftp://example.invalid/x' }, qr/openrouter_url/],
     ['url empty',             { openrouter_url => '' },                        qr/openrouter_url/],
     ['log_path empty',        { log_path => '' },                              qr/log_path/],
@@ -137,6 +141,29 @@ my $order = PMG::AIClassifier::Config->new(path => $order_path);
 ok(!$order->is_available, 'low_threshold above high_threshold is rejected');
 is($order->error, 'invalid_config', 'threshold ordering reports invalid_config');
 like($order->error_detail, qr/low_threshold must not exceed high_threshold/, 'ordering detail is explicit');
+
+# clean_threshold must be strictly less than low_threshold: equal and above are both rejected.
+for my $case (
+    ['equal to low',  0.70, 0.70, qr/clean_threshold must be less than low_threshold/],
+    ['above low',     0.80, 0.70, qr/clean_threshold must be less than low_threshold/],
+    ['equal zero',    0.00, 0.00, qr/clean_threshold must be less than low_threshold/],
+) {
+    my ($label, $clean, $low, $detail_re) = @{$case};
+    my $dir  = make_temp_dir();
+    my $path = write_config($dir, $json->encode({
+        openrouter_api_key => $hidden_value,
+        clean_threshold    => $clean,
+        low_threshold      => $low,
+        high_threshold     => 0.90,
+    }));
+    my $c = PMG::AIClassifier::Config->new(path => $path);
+
+    ok(!$c->is_available, "clean_threshold $label is rejected");
+    is($c->error, 'invalid_config', "clean_threshold $label reports invalid_config");
+    like($c->error_detail, $detail_re, "clean_threshold $label detail is explicit");
+    unlike($c->error_detail, qr/\Q$hidden_value\E/, "clean_threshold $label detail does not echo the key");
+    is($c->clean_threshold, undef, "clean_threshold $label exposes no value");
+}
 
 # A directory, a device or a FIFO at the config path is refused instead of being opened, because
 # opening a FIFO or a device there could block the mail filter.

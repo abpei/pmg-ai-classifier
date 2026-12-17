@@ -9,6 +9,7 @@ set -uo pipefail
 REPO_ROOT=${REPO_ROOT:-/workspace}
 INSTALLER="$REPO_ROOT/install.sh"
 RUNTIME_USER='pmg-smtp-filter'
+RUNTIME_GROUP='pmg-smtp-filter'
 
 CONFIG_DIR='/etc/pmg-ai-classifier'
 CONFIG_FILE="$CONFIG_DIR/config.json"
@@ -17,6 +18,7 @@ PLUGIN_FILE='/usr/share/perl5/PMG/AIClassifier.pm'
 LOGROTATE_FILE='/etc/logrotate.d/pmg-ai-classifier'
 LOG_FILE='/var/log/pmg-ai-classifier.log'
 STATE_DIR='/var/lib/pmg-ai-classifier'
+PERSISTENT_INSTALLER='/usr/local/sbin/pmg-ai-classifier'
 
 PASS_COUNT=0
 FAIL_COUNT=0
@@ -26,6 +28,9 @@ KEY_FILE="$WORK_DIR/openrouter.key"
 RESTART_STUB="$WORK_DIR/restart-stub.sh"
 RESTART_MARKER="$WORK_DIR/restart.marker"
 SHIM_DIR="$WORK_DIR/shim"
+MIGRATE_SHIM_DIR="$WORK_DIR/shim-migrate"
+PERSISTENT_BACKUP="$WORK_DIR/persistent-installer.backup"
+PERSISTENT_HAD_FILE=0
 REAL_PERL=''
 
 # Guard shims: each directory stands in for one host shape and records what the installer did.
@@ -123,6 +128,36 @@ assert_file_contains() {
     fi
 }
 
+# Asserts a file does not contain a literal string.
+assert_file_lacks() {
+    local path=$1 needle=$2
+    if ! grep -qF -- "$needle" "$path" 2>/dev/null; then
+        pass "$path lacks: $needle"
+    else
+        fail "$path unexpectedly contains: $needle"
+    fi
+}
+
+# Asserts two files have identical bytes.
+assert_files_equal() {
+    if cmp -s -- "$1" "$2"; then
+        pass "files match: $1 == $2"
+    else
+        fail "files differ: $1 != $2"
+    fi
+}
+
+# Asserts the sha256 of a file matches an expected digest.
+assert_sha() {
+    local path=$1 expected=$2 actual
+    actual=$(sha256sum -- "$path" 2>/dev/null | cut -d' ' -f1 || true)
+    if [[ $actual == "$expected" ]]; then
+        pass "sha256 unchanged: $path"
+    else
+        fail "sha256 changed: $path" "expected $expected got $actual"
+    fi
+}
+
 # Asserts the runtime identity can read a file.
 assert_runtime_read() {
     if runuser -u "$RUNTIME_USER" -- cat -- "$1" >/dev/null 2>&1; then
@@ -159,9 +194,21 @@ cleanup() {
     bash "$INSTALLER" uninstall >/dev/null 2>&1 || true
     rm -f -- "$CONFIG_FILE" "$RULES_FILE" "$PLUGIN_FILE" "$LOGROTATE_FILE" "$LOG_FILE"
     rm -rf -- "$CONFIG_DIR" "$STATE_DIR" /usr/share/perl5/PMG/AIClassifier
+    if ((PERSISTENT_HAD_FILE)); then
+        cp -p -- "$PERSISTENT_BACKUP" "$PERSISTENT_INSTALLER" >/dev/null 2>&1 || true
+    else
+        rm -f -- "$PERSISTENT_INSTALLER"
+    fi
+    rm -f -- /usr/local/sbin/.pmg-ai-classifier.*
     rm -rf -- "$WORK_DIR"
 }
 trap cleanup EXIT
+
+# Preserves any pre-existing persistent installer before the self-replacement tests touch it.
+if [[ -f $PERSISTENT_INSTALLER ]]; then
+    cp -p -- "$PERSISTENT_INSTALLER" "$PERSISTENT_BACKUP"
+    PERSISTENT_HAD_FILE=1
+fi
 
 # Fails fast when the probe is pointed at anything other than the mounted sandbox workspace.
 if [[ ! -f $INSTALLER || ! -d $REPO_ROOT/sandbox ]]; then
@@ -250,6 +297,8 @@ STUB
 cat >"$SOURCE_DIR/etc/10-pmg-ai-classifier.cf" <<'STUB'
 loadplugin PMG::AIClassifier
 
+header PMG_AI_SPAM_CLEAN Subject =~ /^$/
+score PMG_AI_SPAM_CLEAN -2.0
 header PMG_AI_SPAM_LOW Subject =~ /^$/
 score PMG_AI_SPAM_LOW 2.0
 header PMG_AI_SPAM_HIGH Subject =~ /^$/
@@ -285,6 +334,30 @@ done
 exec "$REAL_PERL" "\$@"
 SHIM
 chmod 0755 "$SHIM_DIR/perl"
+
+# Builds a Perl shim that corrupts only the config merge output, so the post-merge JSON validation
+# can be proven to reject malformed bytes before the live configuration is touched.
+mkdir -p "$MIGRATE_SHIM_DIR"
+cat >"$MIGRATE_SHIM_DIR/perl" <<SHIM
+#!/usr/bin/env bash
+# Probe shim: writes malformed merge output instead of running the real config merge.
+for arg in "\$@"; do
+    case \$arg in
+        *'config migration: existing configuration is not a valid JSON object'*)
+            dest="\${!#}"
+            if [[ \${PMGAI_MERGE_INJECT:-malformed} == array ]]; then
+                printf '[]\n' >"\$dest"
+            else
+                printf '{"openrouter_api_key": "***", "clean_threshold": }\n' >"\$dest"
+            fi
+            printf 'clean_threshold'
+            exit 0
+            ;;
+    esac
+done
+exec '$REAL_PERL' "\$@"
+SHIM
+chmod 0755 "$MIGRATE_SHIM_DIR/perl"
 
 # Writes a PATH shim that records its argv to a log and then runs the real binary; when the log
 # path is empty the shim is a plain pass-through with no recording.
@@ -568,6 +641,270 @@ if ((RC == 0)); then pass 'update exits 0'; else fail 'update exits 0' "rc=$RC o
 assert_file_contains "$PLUGIN_FILE" 'probe update marker'
 assert_file_contains "$CONFIG_FILE" "$TEST_KEY"
 
+printf '== installer probe: status expects all three symbols in the rules file ==\n'
+cp "$RULES_FILE" "$WORK_DIR/rules-good.cf"
+grep -v 'PMG_AI_SPAM_CLEAN' "$WORK_DIR/rules-good.cf" >"$WORK_DIR/rules-no-clean.cf"
+install -m 0644 -o root -g root "$WORK_DIR/rules-no-clean.cf" "$RULES_FILE"
+invoke bash "$INSTALLER" status
+if ((RC == 1)); then pass 'status fails when the clean symbol is missing from rules'; else fail 'status fails when the clean symbol is missing from rules' "rc=$RC output=$OUTPUT"; fi
+assert_output_contains 'missing PMG_AI_SPAM_CLEAN/PMG_AI_SPAM_LOW/PMG_AI_SPAM_HIGH'
+install -m 0644 -o root -g root "$WORK_DIR/rules-good.cf" "$RULES_FILE"
+invoke bash "$INSTALLER" status
+if ((RC == 0)); then pass 'status green after restoring all three symbols'; else fail 'status green after restoring all three symbols' "rc=$RC output=$OUTPUT"; fi
+
+printf '== installer probe: config migration preserves existing bytes and appends missing defaults ==\n'
+cat >"$CONFIG_FILE" <<EOF
+{
+  "openrouter_api_key": "$TEST_KEY",
+  "model":   "custom/model-v9",
+  "low_threshold": 0.5500,
+  "timeout_seconds": 9.00,
+  "include_body": true,
+  "max_body_chars": 4321
+}
+EOF
+chown root:root "$CONFIG_FILE"
+chmod 0600 "$CONFIG_FILE"
+invoke bash "$INSTALLER" update --skip-deps --source-root "$SOURCE_DIR" --restart-cmd "$RESTART_STUB"
+if ((RC == 0)); then pass 'update with missing config keys exits 0'; else fail 'update with missing config keys exits 0' "rc=$RC output=$OUTPUT"; fi
+assert_output_lacks "$TEST_KEY"
+assert_output_contains 'config migration: added missing key clean_threshold'
+assert_output_contains 'config migration: added missing key log_explanation'
+assert_output_contains 'config migration: added missing config key(s) to /etc/pmg-ai-classifier/config.json: '
+for literal in \
+    '"model":   "custom/model-v9"' \
+    '"low_threshold": 0.5500' \
+    '"timeout_seconds": 9.00' \
+    '"include_body": true' \
+    '"max_body_chars": 4321'; do
+    assert_file_contains "$CONFIG_FILE" "$literal"
+done
+assert_file_contains "$CONFIG_FILE" '"clean_threshold" : 0.10'
+assert_owner_mode "$CONFIG_FILE" 'root:pmg-smtp-filter 640'
+if [[ $(grep -c '"model"' "$CONFIG_FILE") == 1 ]]; then pass 'existing config key is not duplicated'; else fail 'existing config key is not duplicated'; fi
+if perl -MJSON::PP -e '
+    use strict;
+    use warnings;
+    my ($path, $key) = @ARGV;
+    open my $fh, q{<:raw}, $path or exit 1;
+    local $/;
+    my $raw = <$fh>;
+    close $fh;
+    my $d = decode_json($raw);
+    exit 1 unless keys %$d == 13;
+    exit 1 unless $d->{openrouter_api_key} eq $key;
+    exit 1 unless $d->{model} eq q{custom/model-v9};
+    exit 1 unless $d->{low_threshold} == 0.55;
+    exit 1 unless $d->{timeout_seconds} == 9;
+    exit 1 unless $d->{include_body};
+    exit 1 unless $d->{max_body_chars} == 4321;
+    exit 1 unless $d->{openrouter_url} eq q{https://openrouter.ai/api/v1/chat/completions};
+    exit 1 unless $d->{max_tokens} == 400;
+    exit 1 unless $d->{clean_threshold} == 0.10;
+    exit 1 unless $d->{high_threshold} == 0.90;
+    exit 1 unless !$d->{log_explanation};
+    exit 1 unless $d->{max_header_chars} == 200;
+    exit 1 unless $d->{log_path} eq q{/var/log/pmg-ai-classifier.log};
+    exit 0;
+' "$CONFIG_FILE" "$TEST_KEY"; then
+    pass 'migrated config preserves existing values and adds documented defaults'
+else
+    fail 'migrated config preserves existing values and adds documented defaults'
+fi
+
+config_sha=$(sha256sum -- "$CONFIG_FILE" | cut -d' ' -f1)
+invoke bash "$INSTALLER" update --skip-deps --source-root "$SOURCE_DIR" --restart-cmd "$RESTART_STUB"
+if ((RC == 0)); then pass 'update with complete config exits 0'; else fail 'update with complete config exits 0' "rc=$RC output=$OUTPUT"; fi
+assert_sha "$CONFIG_FILE" "$config_sha"
+assert_output_lacks 'config migration: added missing key'
+assert_owner_mode "$CONFIG_FILE" 'root:pmg-smtp-filter 640'
+
+printf '== installer probe: minimal config receives every documented default ==\n'
+printf '{"openrouter_api_key":"%s"}\n' "$TEST_KEY" >"$CONFIG_FILE"
+chown root:root "$CONFIG_FILE"
+chmod 0600 "$CONFIG_FILE"
+invoke bash "$INSTALLER" update --skip-deps --source-root "$SOURCE_DIR" --restart-cmd "$RESTART_STUB"
+if ((RC == 0)); then pass 'update with minimal config exits 0'; else fail 'update with minimal config exits 0' "rc=$RC output=$OUTPUT"; fi
+assert_output_contains 'config migration: added missing key clean_threshold'
+assert_file_contains "$CONFIG_FILE" '"clean_threshold" : 0.10'
+assert_file_contains "$CONFIG_FILE" "\"openrouter_api_key\":\"$TEST_KEY\""
+assert_owner_mode "$CONFIG_FILE" 'root:pmg-smtp-filter 640'
+if perl -I"$REPO_ROOT/lib" -MPMG::AIClassifier::Config -MJSON::PP -e '
+    use strict;
+    use warnings;
+    my ($path) = @ARGV;
+    open my $fh, q{<:raw}, $path or exit 1;
+    local $/;
+    my $raw = <$fh>;
+    close $fh;
+    my $d = decode_json($raw);
+    my $def = PMG::AIClassifier::Config->defaults;
+    my @keys = sort keys %$def;
+    exit 1 unless scalar(@keys) == 12;
+    for my $k (@keys) {
+        exit 2 unless exists $d->{$k};
+        if ($k eq q{include_body} || $k eq q{log_explanation}) {
+            exit 3 unless defined $d->{$k} && !$d->{$k};
+        }
+        elsif ($k =~ /(?:threshold|timeout_seconds|max_)/) {
+            exit 4 unless defined $d->{$k} && !ref($d->{$k}) && $d->{$k} == $def->{$k};
+        }
+        else {
+            exit 5 unless defined $d->{$k} && !ref($d->{$k}) && $d->{$k} eq $def->{$k};
+        }
+    }
+    exit 0;
+' "$CONFIG_FILE"; then
+    pass 'every Config.pm default is present with the documented value'
+else
+    fail 'every Config.pm default is present with the documented value'
+fi
+
+printf '== installer probe: config migration backs up the previous config ==\n'
+MIGRATED_CONFIG_BACKUP="$STATE_DIR/backup/etc/pmg-ai-classifier/config.json"
+rm -rf -- "$STATE_DIR/backup"
+cat >"$CONFIG_FILE" <<EOF
+{
+  "openrouter_api_key": "$TEST_KEY",
+  "model": "custom/backup-model",
+  "include_body": true
+}
+EOF
+chown root:"$RUNTIME_GROUP" "$CONFIG_FILE"
+chmod 0640 "$CONFIG_FILE"
+cp -p -- "$CONFIG_FILE" "$WORK_DIR/config-before-migration.json"
+invoke bash "$INSTALLER" update --skip-deps --source-root "$SOURCE_DIR" --restart-cmd "$RESTART_STUB"
+if ((RC == 0)); then pass 'update for config migration backup exits 0'; else fail 'update for config migration backup exits 0' "rc=$RC output=$OUTPUT"; fi
+assert_output_lacks "$TEST_KEY"
+assert_output_contains "config migration: previous configuration backed up to $MIGRATED_CONFIG_BACKUP"
+assert_file "$MIGRATED_CONFIG_BACKUP"
+assert_files_equal "$MIGRATED_CONFIG_BACKUP" "$WORK_DIR/config-before-migration.json"
+assert_owner_mode "$MIGRATED_CONFIG_BACKUP" 'root:pmg-smtp-filter 640'
+assert_owner_mode "$CONFIG_FILE" 'root:pmg-smtp-filter 640'
+assert_file_contains "$CONFIG_FILE" '"clean_threshold" : 0.10'
+assert_file_contains "$MIGRATED_CONFIG_BACKUP" "$TEST_KEY"
+if [[ -z $(find "$STATE_DIR" -name "*$TEST_KEY*" -print -quit 2>/dev/null) ]]; then
+    pass 'backup path names never contain the API key'
+else
+    fail 'backup path names never contain the API key' "$(find "$STATE_DIR" -name "*$TEST_KEY*" -print 2>/dev/null)"
+fi
+assert_file_lacks "$LOG_FILE" "$TEST_KEY"
+
+printf '== installer probe: malformed merge output leaves the live config untouched ==\n'
+rm -rf -- "$STATE_DIR/backup"
+cat >"$CONFIG_FILE" <<EOF
+{
+  "openrouter_api_key": "$TEST_KEY",
+  "model": "custom/malformed-merge-model"
+}
+EOF
+chown root:"$RUNTIME_GROUP" "$CONFIG_FILE"
+chmod 0640 "$CONFIG_FILE"
+cp -p -- "$CONFIG_FILE" "$WORK_DIR/config-before-rejected-merge.json"
+config_sha=$(sha256sum -- "$CONFIG_FILE" | cut -d' ' -f1)
+invoke env PATH="$MIGRATE_SHIM_DIR:$PATH" bash "$INSTALLER" update --skip-deps --source-root "$SOURCE_DIR" --restart-cmd "$RESTART_STUB"
+if ((RC == 1)); then pass 'update aborts when merged config is malformed JSON'; else fail 'update aborts when merged config is malformed JSON' "rc=$RC output=$OUTPUT"; fi
+assert_sha "$CONFIG_FILE" "$config_sha"
+assert_owner_mode "$CONFIG_FILE" 'root:pmg-smtp-filter 640'
+assert_output_contains 'config migration: merged configuration is not a valid JSON object'
+assert_output_contains 'was left unchanged'
+assert_output_lacks "$TEST_KEY"
+assert_file_lacks "$LOG_FILE" "$TEST_KEY"
+if [[ ! -e $MIGRATED_CONFIG_BACKUP ]]; then
+    pass 'no config backup is taken before validation succeeds'
+else
+    fail 'no config backup is taken before validation succeeds' "$MIGRATED_CONFIG_BACKUP"
+fi
+if [[ -z $(find "$CONFIG_DIR" -maxdepth 1 -name '.config.json.migrate.*' -print -quit 2>/dev/null) ]]; then
+    pass 'malformed merge leaves no temporary config file'
+else
+    fail 'malformed merge leaves no temporary config file' "$(find "$CONFIG_DIR" -maxdepth 1 -name '.config.json.migrate.*' -print 2>/dev/null)"
+fi
+
+printf '== installer probe: non-object merge output leaves the live config untouched ==\n'
+invoke env PATH="$MIGRATE_SHIM_DIR:$PATH" PMGAI_MERGE_INJECT=array bash "$INSTALLER" update --skip-deps --source-root "$SOURCE_DIR" --restart-cmd "$RESTART_STUB"
+if ((RC == 1)); then pass 'update aborts when merged config is not a JSON object'; else fail 'update aborts when merged config is not a JSON object' "rc=$RC output=$OUTPUT"; fi
+assert_sha "$CONFIG_FILE" "$config_sha"
+assert_owner_mode "$CONFIG_FILE" 'root:pmg-smtp-filter 640'
+assert_output_contains 'config migration: merged configuration is not a valid JSON object'
+assert_output_contains 'was left unchanged'
+assert_output_lacks "$TEST_KEY"
+assert_file_lacks "$LOG_FILE" "$TEST_KEY"
+if [[ ! -e $MIGRATED_CONFIG_BACKUP ]]; then
+    pass 'non-object merge leaves no config backup'
+else
+    fail 'non-object merge leaves no config backup' "$MIGRATED_CONFIG_BACKUP"
+fi
+if [[ -z $(find "$CONFIG_DIR" -maxdepth 1 -name '.config.json.migrate.*' -print -quit 2>/dev/null) ]]; then
+    pass 'non-object merge leaves no temporary config file'
+else
+    fail 'non-object merge leaves no temporary config file' "$(find "$CONFIG_DIR" -maxdepth 1 -name '.config.json.migrate.*' -print 2>/dev/null)"
+fi
+
+printf '== installer probe: real config migration succeeds after rejected merge output ==\n'
+invoke bash "$INSTALLER" update --skip-deps --source-root "$SOURCE_DIR" --restart-cmd "$RESTART_STUB"
+if ((RC == 0)); then pass 'update succeeds after rejected merge output'; else fail 'update succeeds after rejected merge output' "rc=$RC output=$OUTPUT"; fi
+assert_output_contains "config migration: previous configuration backed up to $MIGRATED_CONFIG_BACKUP"
+assert_files_equal "$MIGRATED_CONFIG_BACKUP" "$WORK_DIR/config-before-rejected-merge.json"
+assert_owner_mode "$CONFIG_FILE" 'root:pmg-smtp-filter 640'
+assert_owner_mode "$MIGRATED_CONFIG_BACKUP" 'root:pmg-smtp-filter 640'
+assert_file_contains "$CONFIG_FILE" '"clean_threshold" : 0.10'
+
+printf '== installer probe: atomic persistent installer replacement ==\n'
+printf '#!/usr/bin/env bash\n# old persistent installer\n' >"$PERSISTENT_INSTALLER"
+chown root:root "$PERSISTENT_INSTALLER"
+chmod 0755 "$PERSISTENT_INSTALLER"
+cp "$INSTALLER" "$SOURCE_DIR/install.sh"
+printf '\n# probe updated installer marker\n' >>"$SOURCE_DIR/install.sh"
+chmod 0755 "$SOURCE_DIR/install.sh"
+invoke bash "$INSTALLER" update --skip-deps --source-root "$SOURCE_DIR" --restart-cmd "$RESTART_STUB"
+if ((RC == 0)); then pass 'update replaces the persistent installer'; else fail 'update replaces the persistent installer' "rc=$RC output=$OUTPUT"; fi
+assert_output_contains "persistent installer replaced atomically: $PERSISTENT_INSTALLER"
+assert_files_equal "$PERSISTENT_INSTALLER" "$SOURCE_DIR/install.sh"
+assert_file_contains "$PERSISTENT_INSTALLER" '# probe updated installer marker'
+assert_owner_mode "$PERSISTENT_INSTALLER" 'root:root 755'
+assert_file_contains "$STATE_DIR/installed-files.txt" "$PERSISTENT_INSTALLER"
+leftovers=$(find /usr/local/sbin -maxdepth 1 -name '.pmg-ai-classifier.*' -print -quit 2>/dev/null || true)
+if [[ -z $leftovers ]]; then pass 'no persistent installer temp files remain'; else fail 'no persistent installer temp files remain' "$leftovers"; fi
+
+printf '\n# probe self-overwrite marker\n' >>"$SOURCE_DIR/install.sh"
+invoke bash "$PERSISTENT_INSTALLER" update --skip-deps --source-root "$SOURCE_DIR" --restart-cmd "$RESTART_STUB"
+if ((RC == 0)); then pass 'persistent installer can update itself from another source tree'; else fail 'persistent installer can update itself from another source tree' "rc=$RC output=$OUTPUT"; fi
+assert_output_contains "persistent installer replaced atomically: $PERSISTENT_INSTALLER"
+assert_files_equal "$PERSISTENT_INSTALLER" "$SOURCE_DIR/install.sh"
+assert_file_contains "$PERSISTENT_INSTALLER" '# probe self-overwrite marker'
+if bash -n "$PERSISTENT_INSTALLER"; then pass 'persistent installer remains syntactically valid'; else fail 'persistent installer remains syntactically valid'; fi
+assert_owner_mode "$PERSISTENT_INSTALLER" 'root:root 755'
+
+mv "$SOURCE_DIR/install.sh" "$WORK_DIR/source-installer-with-markers.sh"
+persistent_sha=$(sha256sum -- "$PERSISTENT_INSTALLER" | cut -d' ' -f1)
+invoke bash "$PERSISTENT_INSTALLER" update --skip-deps --source-root "$SOURCE_DIR" --restart-cmd "$RESTART_STUB"
+if ((RC == 0)); then pass 'persistent installer update with itself as source skips replacement'; else fail 'persistent installer update with itself as source skips replacement' "rc=$RC output=$OUTPUT"; fi
+assert_output_contains "persistent installer already current: $PERSISTENT_INSTALLER"
+assert_sha "$PERSISTENT_INSTALLER" "$persistent_sha"
+
+printf '== installer probe: persistent installer path resolved from the manifest ==\n'
+MANIFEST_INSTALLER_DIR="$WORK_DIR/persistent-manifest"
+mkdir -p "$MANIFEST_INSTALLER_DIR"
+MANIFEST_INSTALLER="$MANIFEST_INSTALLER_DIR/pmg-ai-classifier"
+printf '#!/usr/bin/env bash\n# old manifest persistent installer\n' >"$MANIFEST_INSTALLER"
+chown root:root "$MANIFEST_INSTALLER"
+chmod 0755 "$MANIFEST_INSTALLER"
+grep -vxF -- "$PERSISTENT_INSTALLER" "$STATE_DIR/installed-files.txt" >"$WORK_DIR/manifest.filtered" || true
+printf '%s\n' "$MANIFEST_INSTALLER" >>"$WORK_DIR/manifest.filtered"
+install -m 0640 -o root -g "$RUNTIME_GROUP" "$WORK_DIR/manifest.filtered" "$STATE_DIR/installed-files.txt"
+cp "$INSTALLER" "$SOURCE_DIR/install.sh"
+printf '\n# probe manifest installer marker\n' >>"$SOURCE_DIR/install.sh"
+invoke bash "$INSTALLER" update --skip-deps --source-root "$SOURCE_DIR" --restart-cmd "$RESTART_STUB"
+if ((RC == 0)); then pass 'update uses the persistent installer path from the manifest'; else fail 'update uses the persistent installer path from the manifest' "rc=$RC output=$OUTPUT"; fi
+assert_output_contains "persistent installer replaced atomically: $MANIFEST_INSTALLER"
+assert_files_equal "$MANIFEST_INSTALLER" "$SOURCE_DIR/install.sh"
+assert_file_contains "$MANIFEST_INSTALLER" '# probe manifest installer marker'
+assert_owner_mode "$MANIFEST_INSTALLER" 'root:root 755'
+assert_file_contains "$PERSISTENT_INSTALLER" '# probe self-overwrite marker'
+assert_file_contains "$STATE_DIR/installed-files.txt" "$MANIFEST_INSTALLER"
+assert_file_lacks "$STATE_DIR/installed-files.txt" "$PERSISTENT_INSTALLER"
+
 printf '== installer probe: silent plugin load warning is fatal ==\n'
 cp "$SOURCE_DIR/lib/PMG/AIClassifier.pm" "$WORK_DIR/good-plugin.pm"
 cat >"$SOURCE_DIR/lib/PMG/AIClassifier.pm" <<'STUB'
@@ -636,6 +973,8 @@ printf '== installer probe: uninstall ==\n'
 invoke bash "$INSTALLER" uninstall
 if ((RC == 0)); then pass 'uninstall exits 0'; else fail 'uninstall exits 0' "rc=$RC output=$OUTPUT"; fi
 assert_output_contains 'configuration kept'
+assert_output_contains "removed $MANIFEST_INSTALLER"
+assert_absent "$MANIFEST_INSTALLER"
 assert_absent "$RULES_FILE"
 assert_absent "$PLUGIN_FILE"
 assert_absent '/usr/share/perl5/PMG/AIClassifier/Config.pm'
@@ -673,6 +1012,82 @@ invoke bash "$INSTALLER" status
 if ((RC == 0)); then pass 'status green after stdin install'; else fail 'status green after stdin install' "rc=$RC output=$OUTPUT"; fi
 invoke bash "$INSTALLER" uninstall
 if ((RC == 0)); then pass 'final uninstall exits 0'; else fail 'final uninstall exits 0' "rc=$RC"; fi
+
+printf '== installer probe: piped script names install.sh in usage, errors and sudo hint ==\n'
+# shellcheck disable=SC2002 # cat simulates a script piped to bash on standard input.
+OUTPUT=$(cat "$INSTALLER" | bash -s -- --help 2>&1)
+RC=$?
+if ((RC == 0)); then pass 'piped installer --help exits 0'; else fail 'piped installer --help exits 0' "rc=$RC output=$OUTPUT"; fi
+assert_output_contains 'Usage: install.sh'
+assert_output_lacks 'Usage: bash'
+# shellcheck disable=SC2002 # cat simulates a script piped to bash on standard input.
+OUTPUT=$(cat "$INSTALLER" | bash -s -- install --from-release --release-tag= --dry-run 2>&1)
+RC=$?
+if ((RC == 2)); then pass 'piped installer empty release tag exits 2'; else fail 'piped installer empty release tag exits 2' "rc=$RC output=$OUTPUT"; fi
+assert_output_contains 'install.sh: error: empty --release-tag'
+assert_output_contains 'Try "install.sh --help"'
+if [[ ${EUID:-$(id -u)} -eq 0 ]] && command -v runuser >/dev/null 2>&1; then
+    # shellcheck disable=SC2002 # cat simulates a script piped to bash on standard input.
+    OUTPUT=$(cat "$INSTALLER" | runuser -u nobody -- bash -c 'cd /tmp && bash -s -- status' 2>&1)
+    RC=$?
+    if ((RC == 1)); then pass 'piped non-root installer exits 1'; else fail 'piped non-root installer exits 1' "rc=$RC output=$OUTPUT"; fi
+    assert_output_contains 'must run as root (try: sudo install.sh status)'
+else
+    pass 'piped installer sudo hint check skipped (not root or runuser missing)'
+fi
+
+printf '== installer probe: piped script refuses --api-key-stdin before partial state ==\n'
+rm -rf -- "$CONFIG_DIR" "$STATE_DIR"
+assert_absent "$CONFIG_FILE"
+assert_absent "$CONFIG_DIR"
+assert_absent "$STATE_DIR"
+# shellcheck disable=SC2002 # cat simulates a script piped to bash on standard input.
+OUTPUT=$(cat "$INSTALLER" | bash -s -- install --skip-deps --source-root "$SOURCE_DIR" --api-key-stdin --restart-cmd "$RESTART_STUB" 2>&1)
+RC=$?
+if ((RC == 2)); then pass 'piped installer --api-key-stdin exits 2'; else fail 'piped installer --api-key-stdin exits 2' "rc=$RC output=$OUTPUT"; fi
+assert_output_contains 'piped to bash'
+assert_output_contains '--api-key-file'
+assert_output_contains 'download install.sh to a file first'
+assert_absent "$CONFIG_DIR"
+assert_absent "$STATE_DIR"
+assert_absent "$RULES_FILE"
+assert_absent "$PLUGIN_FILE"
+assert_absent "$LOGROTATE_FILE"
+assert_absent "$PERSISTENT_INSTALLER"
+
+printf '== installer probe: uninstall removes a manifested persistent installer ==\n'
+invoke bash "$INSTALLER" install --skip-deps --source-root "$SOURCE_DIR" --api-key-file "$KEY_FILE" --restart-cmd "$RESTART_STUB"
+if ((RC == 0)); then pass 'install for manifested persistent uninstall exits 0'; else fail 'install for manifested persistent uninstall exits 0' "rc=$RC output=$OUTPUT"; fi
+assert_output_contains "persistent installer replaced atomically: $PERSISTENT_INSTALLER"
+assert_file "$PERSISTENT_INSTALLER"
+assert_file_contains "$STATE_DIR/installed-files.txt" "$PERSISTENT_INSTALLER"
+invoke bash "$INSTALLER" uninstall
+if ((RC == 0)); then pass 'uninstall with manifested persistent installer exits 0'; else fail 'uninstall with manifested persistent installer exits 0' "rc=$RC output=$OUTPUT"; fi
+assert_output_contains "removed $PERSISTENT_INSTALLER"
+assert_absent "$PERSISTENT_INSTALLER"
+assert_absent "$STATE_DIR"
+
+printf '== installer probe: uninstall keeps a legacy unmanifested persistent installer ==\n'
+invoke bash "$INSTALLER" install --skip-deps --source-root "$SOURCE_DIR" --api-key-file "$KEY_FILE" --restart-cmd "$RESTART_STUB"
+if ((RC == 0)); then pass 'install for legacy uninstall exits 0'; else fail 'install for legacy uninstall exits 0' "rc=$RC output=$OUTPUT"; fi
+assert_file "$PERSISTENT_INSTALLER"
+assert_file_contains "$STATE_DIR/installed-files.txt" "$PERSISTENT_INSTALLER"
+# Simulate a legacy install manifest that predates the persistent installer entry.
+grep -vxF -- "$PERSISTENT_INSTALLER" "$STATE_DIR/installed-files.txt" >"$WORK_DIR/manifest.legacy" || true
+install -m 0640 -o root -g "$RUNTIME_GROUP" "$WORK_DIR/manifest.legacy" "$STATE_DIR/installed-files.txt"
+if ! grep -qxF -- "$PERSISTENT_INSTALLER" "$STATE_DIR/installed-files.txt"; then
+    pass 'legacy manifest omits the persistent installer entry'
+else
+    fail 'legacy manifest omits the persistent installer entry' "$(cat "$STATE_DIR/installed-files.txt" 2>/dev/null)"
+fi
+invoke bash "$INSTALLER" uninstall
+if ((RC == 0)); then pass 'uninstall with legacy manifest exits 0'; else fail 'uninstall with legacy manifest exits 0' "rc=$RC output=$OUTPUT"; fi
+assert_output_lacks "removed $PERSISTENT_INSTALLER"
+assert_file "$PERSISTENT_INSTALLER"
+assert_output_contains "notice: persistent installer kept at $PERSISTENT_INSTALLER (not recorded in the install manifest)"
+assert_output_contains 'notice: remove those paths by hand if you want a clean host'
+assert_absent "$STATE_DIR"
+rm -f -- "$PERSISTENT_INSTALLER"
 
 printf '== installer probe: G1 PMG package record keeps Debian spamassassin out of apt and lints with the host CLI ==\n'
 reset_guard_state

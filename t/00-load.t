@@ -29,7 +29,7 @@ is($missing->path, '/nonexistent/pmg-ai-classifier/config.json', 'explicit path 
 
 # Every documented accessor exists and answers undef while unavailable.
 for my $method (qw(
-    openrouter_url model timeout_seconds max_tokens low_threshold high_threshold
+    openrouter_url model timeout_seconds max_tokens clean_threshold low_threshold high_threshold
     include_body max_body_chars max_header_chars log_path api_key
 )) {
     can_ok($missing, $method);

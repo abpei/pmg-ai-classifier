@@ -1,7 +1,9 @@
 {
    "include_body" : false,
    "log_path" : "/var/log/pmg-ai-classifier.log",
+   "clean_threshold" : 0.10,
    "low_threshold" : 0.7,
+   "log_explanation" : false,
    "max_body_chars" : 3000,
    "max_header_chars" : 200,
    "max_tokens" : 400,

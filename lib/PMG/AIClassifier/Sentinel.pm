@@ -9,7 +9,7 @@ use warnings;
 
 use Scalar::Util qw(looks_like_number);
 
-our $VERSION = '0.1.0';
+our $VERSION = '0.1.5';
 
 # Frozen label pattern. The capture is the number as the model wrote it; normalization happens later.
 our $PATTERN_SOURCE = 'spam[\s_]*probability[\s_:]*([0-9]+(?:\.[0-9]+)?)';

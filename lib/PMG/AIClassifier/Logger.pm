@@ -14,7 +14,7 @@ use Scalar::Util qw(looks_like_number);
 
 use PMG::AIClassifier::Config ();
 
-our $VERSION = '0.1.0';
+our $VERSION = '0.1.5';
 
 # Frozen production path and score thresholds, read from the single documented defaults source in
 # the config module so this file does not carry a second copy of the frozen values.

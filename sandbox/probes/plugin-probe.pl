@@ -518,7 +518,8 @@ section('P1f plugin probe: symbol selection');
     check(defined $high && $high eq '5.0', 'spam fires PMG_AI_SPAM_HIGH at 5.0',
         'score=' . ($high // '<none>'));
     check(!defined effective_score($output, 'PMG_AI_SPAM_LOW'), 'spam does not fire PMG_AI_SPAM_LOW');
-    check($scores->{'PMG_AI_SPAM_HIGH'} && !$scores->{'PMG_AI_SPAM_LOW'},
+    check(!defined effective_score($output, 'PMG_AI_SPAM_CLEAN'), 'spam does not fire PMG_AI_SPAM_CLEAN');
+    check($scores->{'PMG_AI_SPAM_HIGH'} && !$scores->{'PMG_AI_SPAM_LOW'} && !$scores->{'PMG_AI_SPAM_CLEAN'},
         'X-Spam-Status lists only the high symbol', join(',', sort keys %{$scores}));
     if (!defined $high) {
         print "---- spam output ----\n$output\n---- end ----\n";
@@ -536,9 +537,13 @@ section('P1f plugin probe: symbol selection');
     my ($rc, $output) = run_fixture('ham.eml');
     my $scores = status_symbols($output);
     check($rc == 0, 'ham fixture exit 0');
+    check(effective_score($output, 'PMG_AI_SPAM_CLEAN') eq '-2.0',
+        'ham fires PMG_AI_SPAM_CLEAN at -2.0',
+        'score=' . (effective_score($output, 'PMG_AI_SPAM_CLEAN') // '<none>'));
     check(!defined effective_score($output, 'PMG_AI_SPAM_HIGH') && !defined effective_score($output, 'PMG_AI_SPAM_LOW'),
-        'ham fires neither symbol');
-    check(!%{$scores}, 'X-Spam-Status lists no classifier symbol', join(',', sort keys %{$scores}));
+        'ham fires neither spam symbol');
+    check($scores->{'PMG_AI_SPAM_CLEAN'} && !$scores->{'PMG_AI_SPAM_HIGH'} && !$scores->{'PMG_AI_SPAM_LOW'},
+        'X-Spam-Status lists only the clean symbol', join(',', sort keys %{$scores}));
 }
 {
     my ($rc, $output) = run_fixture('low.eml');
@@ -546,18 +551,20 @@ section('P1f plugin probe: symbol selection');
     check(effective_score($output, 'PMG_AI_SPAM_LOW') eq '2.0', 'low fixture fires PMG_AI_SPAM_LOW at 2.0',
         'score=' . (effective_score($output, 'PMG_AI_SPAM_LOW') // '<none>'));
     check(!defined effective_score($output, 'PMG_AI_SPAM_HIGH'), 'low fixture does not fire PMG_AI_SPAM_HIGH');
+    check(!defined effective_score($output, 'PMG_AI_SPAM_CLEAN'), 'low fixture does not fire PMG_AI_SPAM_CLEAN');
 }
 {
     my ($rc, $output) = run_fixture('malformed.eml');
     check($rc == 0, 'malformed fixture exit 0');
-    check(!defined effective_score($output, 'PMG_AI_SPAM_HIGH') && !defined effective_score($output, 'PMG_AI_SPAM_LOW'),
-        'malformed API reply fires neither symbol');
+    check(!defined effective_score($output, 'PMG_AI_SPAM_HIGH') && !defined effective_score($output, 'PMG_AI_SPAM_LOW')
+        && !defined effective_score($output, 'PMG_AI_SPAM_CLEAN'),
+        'malformed API reply fires no symbol');
 }
 
 section('P1f plugin probe: one API call per message');
 {
     my $spam_requests = request_count('SPAM');
-    check($spam_requests == 1, 'two eval tests on one message cost exactly one API call', "requests=$spam_requests");
+    check($spam_requests == 1, 'three eval tests on one message cost exactly one API call', "requests=$spam_requests");
     my $auth_missing = 0;
     open(my $fh, '<', $REQUEST_LOG) or die "cannot read $REQUEST_LOG: $!\n";
     while (my $line = <$fh>) {
@@ -574,8 +581,9 @@ section('P1f plugin probe: config missing fails open with no API traffic');
 
     my ($rc, $output) = run_fixture('spam.eml');
     check($rc == 0, 'config-missing fixture exit 0');
-    check(!defined effective_score($output, 'PMG_AI_SPAM_HIGH') && !defined effective_score($output, 'PMG_AI_SPAM_LOW'),
-        'config-missing fires neither symbol');
+    check(!defined effective_score($output, 'PMG_AI_SPAM_HIGH') && !defined effective_score($output, 'PMG_AI_SPAM_LOW')
+        && !defined effective_score($output, 'PMG_AI_SPAM_CLEAN'),
+        'config-missing fires no symbol');
     check(request_count('SPAM') == 1, 'config-missing made no API call', 'requests=' . request_count('SPAM'));
 
     my $records = log_records($DEFAULT_LOG);
@@ -629,8 +637,9 @@ section('P1f plugin probe: open circuit fails open without traffic');
     my $after = request_count('FAIL');
 
     check($rc == 0, 'circuit fixture exit 0');
-    check(!defined effective_score($output, 'PMG_AI_SPAM_HIGH') && !defined effective_score($output, 'PMG_AI_SPAM_LOW'),
-        'open circuit fires neither symbol on any message');
+    check(!defined effective_score($output, 'PMG_AI_SPAM_HIGH') && !defined effective_score($output, 'PMG_AI_SPAM_LOW')
+        && !defined effective_score($output, 'PMG_AI_SPAM_CLEAN'),
+        'open circuit fires no symbol on any message');
     check(($after - $before) == 5, 'the sixth message is refused without an API call',
         'requests=' . ($after - $before));
 }
@@ -754,9 +763,13 @@ section('P1f plugin probe: rules file contents');
         $declared{$1} = 1;
     }
     my @symbols = sort keys %declared;
-    check(scalar(@symbols) == 2 && $symbols[0] eq 'PMG_AI_SPAM_HIGH' && $symbols[1] eq 'PMG_AI_SPAM_LOW',
-        'the rules file declares exactly the two symbols', join(',', @symbols));
+    check(scalar(@symbols) == 3
+        && $symbols[0] eq 'PMG_AI_SPAM_CLEAN'
+        && $symbols[1] eq 'PMG_AI_SPAM_HIGH'
+        && $symbols[2] eq 'PMG_AI_SPAM_LOW',
+        'the rules file declares exactly the three symbols', join(',', @symbols));
     check($cf =~ /^loadplugin PMG::AIClassifier$/m, 'the rules file loads the plugin');
+    check($cf =~ /^score\s+PMG_AI_SPAM_CLEAN\s+-2\.0$/m, 'the clean default score is -2.0');
     check($cf =~ /^score\s+PMG_AI_SPAM_LOW\s+2\.0$/m, 'the low default score is 2.0');
     check($cf =~ /^score\s+PMG_AI_SPAM_HIGH\s+5\.0$/m, 'the high default score is 5.0');
     check($cf =~ /load order/i, 'the rules file documents the load order reasoning');

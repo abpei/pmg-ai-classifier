@@ -16,10 +16,10 @@ use Scalar::Util qw(blessed looks_like_number);
 use PMG::AIClassifier::Config ();
 use PMG::AIClassifier::Sentinel ();
 
-our $VERSION = '0.1.0';
+our $VERSION = '0.1.5';
 
 # OpenRouter rejects requests without a user agent more often than not, and this one names the tool.
-our $AGENT = 'pmg-ai-classifier/0.1';
+our $AGENT = 'pmg-ai-classifier/0.1.5';
 
 # Hard cap on a response body, so a hostile or broken endpoint cannot inflate a mail filter process.
 our $DEFAULT_MAX_RESPONSE_BYTES = 262_144;

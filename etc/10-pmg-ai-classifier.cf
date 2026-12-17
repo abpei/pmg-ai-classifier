@@ -1,8 +1,10 @@
 # pmg-ai-classifier SpamAssassin rules.
 #
-# Two symbols only: PMG_AI_SPAM_LOW and PMG_AI_SPAM_HIGH. There is no MED, HAM or reputation
-# boost rule, and no symbol fires below the configured low threshold. The plugin decides which
-# symbol, if any, applies, so at most one of these two can hit for a message.
+# Three symbols: PMG_AI_SPAM_CLEAN, PMG_AI_SPAM_LOW and PMG_AI_SPAM_HIGH. There is no MED band
+# and no HAM or reputation boost rule. The plugin decides which symbol, if any, applies: CLEAN
+# only for a genuine API result strictly below clean_threshold, LOW for the low band, HIGH for
+# the high band, and no symbol in the gap between clean_threshold and low_threshold or on any
+# fail-open path. The bands are mutually exclusive, so at most one of these three can hit.
 #
 # Load order (verified in the P0 sandbox and re-verified by the plugin probe): SpamAssassin
 # reads each configuration directory in sorted byte order, reads the site directory after the
@@ -16,6 +18,10 @@
 # that sorts after pmg-scores.cf would silently defeat every GUI override. Do not rename this
 # file, and never install rules under /usr/share/spamassassin.
 loadplugin PMG::AIClassifier
+
+header   PMG_AI_SPAM_CLEAN eval:check_pmg_ai_spam_clean()
+describe PMG_AI_SPAM_CLEAN AI classifier: message scored in the clean probability band
+score    PMG_AI_SPAM_CLEAN -2.0
 
 header   PMG_AI_SPAM_LOW   eval:check_pmg_ai_spam_low()
 describe PMG_AI_SPAM_LOW   AI classifier: message scored in the low spam probability band

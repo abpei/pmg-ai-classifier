@@ -11,13 +11,15 @@ use FindBin ();
 use lib "$FindBin::Bin";
 use lib "$FindBin::Bin/../lib";
 
+use JSON::PP ();
 use Test::More;
 
 use PMG::AIClassifier;
 use PMG::AIClassifier::Breaker;
 use PMG::AIClassifier::Logger;
-use TestHelper qw(make_temp_dir);
+use TestHelper qw(make_temp_dir write_config);
 
+my $CLEAN = 'PMG_AI_SPAM_CLEAN';
 my $LOW  = 'PMG_AI_SPAM_LOW';
 my $HIGH = 'PMG_AI_SPAM_HIGH';
 
@@ -93,6 +95,7 @@ my $HIGH = 'PMG_AI_SPAM_HIGH';
             'available'       => 1,
             'error'           => undef,
             'error_detail'    => undef,
+            'clean_threshold' => 0.10,
             'low_threshold'   => 0.70,
             'high_threshold'  => 0.90,
             'log_path'        => undef,
@@ -107,6 +110,7 @@ my $HIGH = 'PMG_AI_SPAM_HIGH';
     sub is_available  { return $_[0]->{'available'} ? 1 : 0 }
     sub error         { return $_[0]->{'error'} }
     sub error_detail  { return $_[0]->{'error_detail'} }
+    sub clean_threshold { return $_[0]->{'clean_threshold'} }
     sub low_threshold { return $_[0]->{'low_threshold'} }
     sub high_threshold { return $_[0]->{'high_threshold'} }
     sub log_path      { return $_[0]->{'log_path'} }
@@ -265,14 +269,15 @@ sub build_plugin {
     return ($plugin, $config, $main, $client, $breaker);
 }
 
-# Runs both eval tests for one message and returns the two boolean answers.
+# Runs all three eval tests for one message and returns the three boolean answers.
 sub both_evals {
     my ($plugin, $pms) = @_;
 
-    my $low  = eval { $plugin->check_pmg_ai_spam_low($pms) };
-    my $high = eval { $plugin->check_pmg_ai_spam_high($pms) };
+    my $clean = eval { $plugin->check_pmg_ai_spam_clean($pms) };
+    my $low   = eval { $plugin->check_pmg_ai_spam_low($pms) };
+    my $high  = eval { $plugin->check_pmg_ai_spam_high($pms) };
 
-    return ($low, $high, $@);
+    return ($clean, $low, $high, $@);
 }
 
 # Reads every line of a log file, returning the list (empty when the file does not exist).
@@ -291,7 +296,7 @@ sub log_lines {
 my $DIR = make_temp_dir();
 my $LOG = "$DIR/classifier.log";
 
-# Construction registers exactly the two eval rules and performs no I/O.
+# Construction registers exactly the three eval rules and performs no I/O.
 {
     my ($plugin, undef, $main) = build_plugin('log_path' => $LOG);
 
@@ -301,8 +306,8 @@ my $LOG = "$DIR/classifier.log";
     my @rules = $main->{'conf'}->rules();
     is_deeply(
         [ sort @rules ],
-        [ 'check_pmg_ai_spam_high', 'check_pmg_ai_spam_low' ],
-        'exactly the two eval tests are registered',
+        [ 'check_pmg_ai_spam_clean', 'check_pmg_ai_spam_high', 'check_pmg_ai_spam_low' ],
+        'exactly the three eval tests are registered',
     );
     ok(!-e $LOG, 'construction performs no write');
 }
@@ -312,11 +317,13 @@ my $LOG = "$DIR/classifier.log";
     my $client = FakeClient->new('result' => FakeResult->new('probability' => 0.96));
     my ($plugin, undef, undef, undef, $breaker) = build_plugin('log_path' => $LOG, 'client' => $client);
 
-    my ($low, $high, $error) = both_evals($plugin, status_for());
-    is($error, '', 'both eval tests run without an exception');
+    my ($clean, $low, $high, $error) = both_evals($plugin, status_for());
+    is($error, '', 'all eval tests run without an exception');
     is($high, 1, '0.96 fires the high symbol');
     is($low, 0, '0.96 does not fire the low symbol');
-    is($breaker->{'calls'}, 1, 'two eval tests cost exactly one classification');
+    is($clean, 0, '0.96 does not fire the clean symbol');
+    is($clean + $low + $high, 1, 'exactly one symbol fires in the high band');
+    is($breaker->{'calls'}, 1, 'three eval tests cost exactly one classification');
 
     my @lines = log_lines($LOG);
     is(scalar @lines, 1, 'exactly one log line for the message');
@@ -324,82 +331,151 @@ my $LOG = "$DIR/classifier.log";
     unlike($lines[0], qr/error=/, 'a successful line carries no error category');
 }
 
-# The high threshold boundary is inclusive.
-{
-    my $client = FakeClient->new('result' => FakeResult->new('probability' => 0.90));
+# Every band boundary is checked below, at and above: clean 0.10, low 0.70, high 0.90.
+for my $case (
+    ['0.00 below clean and low',        0.00,   1, 0, 0, 'clean'],
+    ['0.0999 just below clean',         0.0999, 1, 0, 0, 'clean'],
+    ['0.10 exactly at clean',           0.10,   0, 0, 0, 'none'],
+    ['0.1001 just above clean',         0.1001, 0, 0, 0, 'none'],
+    ['0.6999 just below low',           0.6999, 0, 0, 0, 'none'],
+    ['0.70 exactly at low',             0.70,   0, 1, 0, 'low'],
+    ['0.7001 just above low',           0.7001, 0, 1, 0, 'low'],
+    ['0.8999 just below high',          0.8999, 0, 1, 0, 'low'],
+    ['0.90 exactly at high',            0.90,   0, 0, 1, 'high'],
+    ['0.9001 just above high',          0.9001, 0, 0, 1, 'high'],
+    ['1.00 top of range',               1.00,   0, 0, 1, 'high'],
+) {
+    my ($label, $probability, $want_clean, $want_low, $want_high, $band) = @{$case};
+    my $client = FakeClient->new('result' => FakeResult->new('probability' => $probability));
     my ($plugin) = build_plugin('log_path' => $LOG, 'client' => $client);
 
-    my ($low, $high) = both_evals($plugin, status_for());
-    is($high, 1, '0.90 reaches the high threshold inclusively');
-    is($low, 0, '0.90 fires only the high symbol');
+    my ($clean, $low, $high) = both_evals($plugin, status_for());
+    is($clean, $want_clean, "$label clean symbol expectation");
+    is($low, $want_low, "$label low symbol expectation");
+    is($high, $want_high, "$label high symbol expectation");
+    is($clean + $low + $high, ($band eq 'none' ? 0 : 1), "$label mutual exclusion ($band)");
 }
 
-# Just below the high threshold fires LOW only, so exactly one symbol can ever fire.
-{
-    my $client = FakeClient->new('result' => FakeResult->new('probability' => 0.8999));
-    my ($plugin) = build_plugin('log_path' => $LOG, 'client' => $client);
-
-    my ($low, $high) = both_evals($plugin, status_for());
-    is($low, 1, '0.8999 fires the low symbol');
-    is($high, 0, '0.8999 does not fire the high symbol');
-    is($low + $high, 1, 'exactly one symbol fires in the low band');
-}
-
-# The low threshold boundary is inclusive.
-{
-    my $client = FakeClient->new('result' => FakeResult->new('probability' => 0.70));
-    my ($plugin) = build_plugin('log_path' => $LOG, 'client' => $client);
-
-    my ($low, $high) = both_evals($plugin, status_for());
-    is($low, 1, '0.70 reaches the low threshold inclusively');
-    is($high, 0, '0.70 fires only the low symbol');
-    is($low + $high, 1, 'exactly one symbol fires at the low boundary');
-}
-
-# Anything below the low threshold fires no symbol at all.
-{
-    my $client = FakeClient->new('result' => FakeResult->new('probability' => 0.6999));
-    my ($plugin) = build_plugin('log_path' => $LOG, 'client' => $client);
-
-    my ($low, $high) = both_evals($plugin, status_for());
-    is($low, 0, '0.6999 does not fire the low symbol');
-    is($high, 0, '0.6999 does not fire the high symbol');
-    is($low + $high, 0, 'nothing below 0.70 fires a symbol');
-}
-
-# A clean probability is logged as clean and fires nothing.
+# A probability below clean_threshold is logged as clean and fires the clean symbol only.
 {
     my $client = FakeClient->new('result' => FakeResult->new('probability' => 0.02));
     my ($plugin) = build_plugin('log_path' => $LOG, 'client' => $client);
 
-    my ($low, $high) = both_evals($plugin, status_for('clean-case@example.test'));
-    is($low + $high, 0, 'a clean message fires no symbol');
+    my ($clean, $low, $high) = both_evals($plugin, status_for('clean-case@example.test'));
+    is($clean, 1, '0.02 fires the clean symbol');
+    is($low + $high, 0, '0.02 fires neither spam symbol');
 
     my @lines = grep { /message_id=clean-case/ } log_lines($LOG);
     is(scalar @lines, 1, 'the clean message logged one line');
     like($lines[0], qr/verdict=clean probability=0\.0200\b/, 'log line records the clean verdict');
 }
 
-# Configured thresholds replace the defaults.
+# A probability in the gap between clean_threshold and low_threshold logs clean but fires nothing.
 {
-    my $config = FakeConfig->new('log_path' => $LOG, 'low_threshold' => 0.50, 'high_threshold' => 0.80);
+    my $client = FakeClient->new('result' => FakeResult->new('probability' => 0.69));
+    my ($plugin) = build_plugin('log_path' => $LOG, 'client' => $client);
+
+    my ($clean, $low, $high) = both_evals($plugin, status_for('gap-case@example.test'));
+    is($clean + $low + $high, 0, 'the gap between clean and low fires no symbol');
+
+    my @lines = grep { /message_id=gap-case/ } log_lines($LOG);
+    is(scalar @lines, 1, 'the gap message logged one line');
+    like($lines[0], qr/verdict=clean probability=0\.6900\b/, 'log line records the clean verdict');
+}
+
+# Configured thresholds replace the defaults for all three bands.
+{
+    my $config = FakeConfig->new(
+        'log_path'        => $LOG,
+        'clean_threshold' => 0.05,
+        'low_threshold'   => 0.50,
+        'high_threshold'  => 0.80,
+    );
+
+    my $clean_client = FakeClient->new('result' => FakeResult->new('probability' => 0.04));
+    my ($clean_plugin) = build_plugin('log_path' => $LOG, 'config' => $config, 'client' => $clean_client);
+    my ($clean_clean, $clean_low, $clean_high) = both_evals($clean_plugin, status_for());
+    is($clean_clean, 1, '0.04 fires the configured clean symbol');
+    is($clean_low + $clean_high, 0, 'configured clean band suppresses the spam symbols');
+
+    my $edge_client = FakeClient->new('result' => FakeResult->new('probability' => 0.05));
+    my ($edge_plugin) = build_plugin('log_path' => $LOG, 'config' => $config, 'client' => $edge_client);
+    my ($edge_clean, $edge_low, $edge_high) = both_evals($edge_plugin, status_for());
+    is($edge_clean + $edge_low + $edge_high, 0, '0.05 exactly at the configured clean threshold fires nothing');
 
     my $high_client = FakeClient->new('result' => FakeResult->new('probability' => 0.80));
     my ($high_plugin) = build_plugin('log_path' => $LOG, 'config' => $config, 'client' => $high_client);
-    my ($low_high, $high_high) = both_evals($high_plugin, status_for());
+    my ($high_clean, $low_high, $high_high) = both_evals($high_plugin, status_for());
     is($high_high, 1, '0.80 reaches the configured high threshold');
-    is($low_high, 0, 'configured high also suppresses the low symbol');
+    is($low_high + $high_clean, 0, 'configured high also suppresses the low and clean symbols');
 
     my $low_client = FakeClient->new('result' => FakeResult->new('probability' => 0.50));
     my ($low_plugin) = build_plugin('log_path' => $LOG, 'config' => $config, 'client' => $low_client);
-    my ($low_low, $high_low) = both_evals($low_plugin, status_for());
+    my ($low_clean, $low_low, $high_low) = both_evals($low_plugin, status_for());
     is($low_low, 1, '0.50 reaches the configured low threshold');
-    is($high_low, 0, '0.50 stays below the configured high threshold');
+    is($high_low + $low_clean, 0, '0.50 stays below the configured high threshold');
 
     my $none_client = FakeClient->new('result' => FakeResult->new('probability' => 0.49));
     my ($none_plugin) = build_plugin('log_path' => $LOG, 'config' => $config, 'client' => $none_client);
-    my ($none_low, $none_high) = both_evals($none_plugin, status_for());
-    is($none_low + $none_high, 0, '0.49 stays below the configured low threshold');
+    my ($none_clean, $none_low, $none_high) = both_evals($none_plugin, status_for());
+    is($none_clean + $none_low + $none_high, 0, '0.49 stays below the configured low threshold and above clean');
+}
+
+# An explicit 0.10 clean_threshold behaves like the default; a missing accessor never emits CLEAN.
+{
+    my $config = FakeConfig->new('log_path' => $LOG, 'clean_threshold' => 0.10);
+    my $below_client = FakeClient->new('result' => FakeResult->new('probability' => 0.0999));
+    my ($below_plugin) = build_plugin('log_path' => $LOG, 'config' => $config, 'client' => $below_client);
+    my ($below_clean) = both_evals($below_plugin, status_for());
+    is($below_clean, 1, 'explicit 0.10 clean_threshold fires CLEAN at 0.0999');
+
+    my $edge_client = FakeClient->new('result' => FakeResult->new('probability' => 0.10));
+    my ($edge_plugin) = build_plugin('log_path' => $LOG, 'config' => $config, 'client' => $edge_client);
+    my ($edge_clean) = both_evals($edge_plugin, status_for());
+    is($edge_clean, 0, 'explicit 0.10 clean_threshold does not fire CLEAN at 0.10');
+
+    my $legacy_config = FakeConfig->new('log_path' => $LOG);
+    undef $legacy_config->{'clean_threshold'};
+    my ($legacy_plugin) = build_plugin(
+        'log_path' => $LOG,
+        'config'   => $legacy_config,
+        'client'   => FakeClient->new('result' => FakeResult->new('probability' => 0.02)),
+    );
+    my ($legacy_clean) = both_evals($legacy_plugin, status_for());
+    is($legacy_clean, 0, 'a config without clean_threshold never emits CLEAN');
+}
+
+# Invalid clean_threshold configuration fails open through the real Config reader: no symbol and no API call.
+{
+    my $bad_dir  = make_temp_dir();
+    my $bad_path = write_config(
+        $bad_dir,
+        JSON::PP->new->canonical->encode({
+            'openrouter_api_key' => 'test-key-bad-clean',
+            'clean_threshold'    => 0.70,
+            'low_threshold'      => 0.70,
+            'high_threshold'     => 0.90,
+            'log_path'           => $LOG,
+        }),
+    );
+    my $bad_config = PMG::AIClassifier::Config->new('path' => $bad_path);
+    ok(!$bad_config->is_available, 'the invalid clean_threshold config is unavailable');
+    is($bad_config->error, 'invalid_config', 'the invalid clean_threshold config reports invalid_config');
+
+    my $client = FakeClient->new('result' => FakeResult->new('probability' => 0.02));
+    my $bad_logger = PMG::AIClassifier::Logger->new('config' => $bad_config, 'path' => $LOG);
+    my ($plugin) = build_plugin(
+        'log_path' => $LOG,
+        'config'   => $bad_config,
+        'client'   => $client,
+        'logger'   => $bad_logger,
+    );
+    my ($clean, $low, $high) = both_evals($plugin, status_for('bad-clean-config@example.test'));
+    is($clean + $low + $high, 0, 'invalid clean_threshold configuration fires no symbol');
+    is($client->{'calls'}, 0, 'invalid clean_threshold configuration makes no API call');
+
+    my @lines = grep { /message_id=bad-clean-config/ } log_lines($LOG);
+    like($lines[0], qr/verdict=fail_open .* error=invalid_config\b/, 'the invalid config fail-open line names invalid_config');
 }
 
 # An unavailable configuration fails open without any call.
@@ -413,8 +489,8 @@ my $LOG = "$DIR/classifier.log";
     my $client = FakeClient->new('result' => FakeResult->new('probability' => 0.96));
     my ($plugin) = build_plugin('log_path' => $LOG, 'config' => $config, 'client' => $client);
 
-    my ($low, $high) = both_evals($plugin, status_for('missing-config@example.test'));
-    is($low + $high, 0, 'an unavailable configuration fires no symbol');
+    my ($clean, $low, $high) = both_evals($plugin, status_for('missing-config@example.test'));
+    is($clean + $low + $high, 0, 'an unavailable configuration fires no symbol');
     is($client->{'calls'}, 0, 'an unavailable configuration makes no API call');
 
     my @lines = grep { /message_id=missing-config/ } log_lines($LOG);
@@ -435,8 +511,8 @@ my $LOG = "$DIR/classifier.log";
         'message_id' => '<no-evidence@example.test>',
     );
 
-    my ($low, $high) = both_evals($plugin, $empty_pms);
-    is($low + $high, 0, 'an evidence-free message fires no symbol');
+    my ($clean, $low, $high) = both_evals($plugin, $empty_pms);
+    is($clean + $low + $high, 0, 'an evidence-free message fires no symbol');
     is($client->{'calls'}, 0, 'an evidence-free message makes no API call');
     is($breaker->{'calls'}, 0, 'an evidence-free message never reaches the breaker');
 
@@ -452,8 +528,8 @@ my $LOG = "$DIR/classifier.log";
     my ($plugin, undef, undef, undef, $breaker) = build_plugin('log_path' => $LOG, 'client' => $client);
 
     my $blank_pms = FakeStatus->new('msg' => FakeMessage->new("  \n\t\n"), 'message_id' => '<blank@example.test>');
-    my ($low, $high) = both_evals($plugin, $blank_pms);
-    is($low + $high, 0, 'a blank message fires no symbol');
+    my ($clean, $low, $high) = both_evals($plugin, $blank_pms);
+    is($clean + $low + $high, 0, 'a blank message fires no symbol');
     is($client->{'calls'}, 0, 'a blank message makes no API call');
     is($breaker->{'calls'}, 0, 'a blank message never reaches the breaker');
 
@@ -468,7 +544,7 @@ my $LOG = "$DIR/classifier.log";
     my $client = FakeClient->new('result' => FakeResult->new('probability' => 0.96));
     my ($plugin) = build_plugin('log_path' => $LOG, 'client' => $client, 'logger' => $logger);
 
-    my ($low, $high) = both_evals($plugin, status_for('one-verdict@example.test'));
+    my ($clean, $low, $high) = both_evals($plugin, status_for('one-verdict@example.test'));
     is($high, 1, 'the high symbol still fires with the counting logger');
     is($logger->{'verdict_calls'}, 1, 'the verdict is derived exactly once per message');
     is(scalar @{ $logger->{'recorded'} }, 1, 'exactly one record call is made per message');
@@ -486,8 +562,8 @@ my $LOG = "$DIR/classifier.log";
     my $client = FakeClient->new('result' => FakeResult->new('probability' => 0.96));
     my ($plugin) = build_plugin('log_path' => $LOG, 'client' => $client, 'breaker' => $breaker);
 
-    my ($low, $high) = both_evals($plugin, status_for('circuit-case@example.test'));
-    is($low + $high, 0, 'an open circuit fires no symbol');
+    my ($clean, $low, $high) = both_evals($plugin, status_for('circuit-case@example.test'));
+    is($clean + $low + $high, 0, 'an open circuit fires no symbol');
     is($client->{'calls'}, 0, 'an open circuit never reaches the client');
 
     my @lines = grep { /message_id=circuit-case/ } log_lines($LOG);
@@ -500,9 +576,9 @@ my $LOG = "$DIR/classifier.log";
     my $breaker = FakeBreaker->new('die' => "boom in the classifier\n");
     my ($plugin) = build_plugin('log_path' => $LOG, 'breaker' => $breaker);
 
-    my ($low, $high, $error) = both_evals($plugin, status_for('exception-case@example.test'));
+    my ($clean, $low, $high, $error) = both_evals($plugin, status_for('exception-case@example.test'));
     is($error, '', 'an exception inside the classifier never escapes the eval tests');
-    is($low + $high, 0, 'an exception fires no symbol');
+    is($clean + $low + $high, 0, 'an exception fires no symbol');
 
     my @lines = grep { /message_id=exception-case/ } log_lines($LOG);
     is(scalar @lines, 1, 'the exception logged one line');
@@ -514,9 +590,9 @@ my $LOG = "$DIR/classifier.log";
     my $breaker = FakeBreaker->new('result' => undef);
     my ($plugin) = build_plugin('log_path' => $LOG, 'breaker' => $breaker);
 
-    my ($low, $high, $error) = both_evals($plugin, status_for('no-result@example.test'));
+    my ($clean, $low, $high, $error) = both_evals($plugin, status_for('no-result@example.test'));
     is($error, '', 'a missing result never escapes');
-    is($low + $high, 0, 'a missing result fires no symbol');
+    is($clean + $low + $high, 0, 'a missing result fires no symbol');
 
     my @lines = grep { /message_id=no-result/ } log_lines($LOG);
     like($lines[0], qr/error=plugin_error\b/, 'a missing result is logged as plugin_error');
@@ -528,9 +604,9 @@ my $LOG = "$DIR/classifier.log";
     my $breaker = PMG::AIClassifier::Breaker->new();
     my ($plugin) = build_plugin('log_path' => $LOG, 'client' => $client, 'breaker' => $breaker);
 
-    my ($low, $high, $error) = both_evals($plugin, status_for('client-die@example.test'));
+    my ($clean, $low, $high, $error) = both_evals($plugin, status_for('client-die@example.test'));
     is($error, '', 'a dying client never escapes the eval tests');
-    is($low + $high, 0, 'a dying client fires no symbol');
+    is($clean + $low + $high, 0, 'a dying client fires no symbol');
     is($client->{'calls'}, 1, 'the client was attempted once');
 
     my @lines = grep { /message_id=client-die/ } log_lines($LOG);
@@ -550,14 +626,14 @@ my $LOG = "$DIR/classifier.log";
     my $breaker = PMG::AIClassifier::Breaker->new('failure_threshold' => 2, 'cooldown_seconds' => 300);
     my ($plugin) = build_plugin('log_path' => $LOG, 'client' => $client, 'breaker' => $breaker);
 
-    my ($first_low, $first_high) = both_evals($plugin, status_for('breaker-1@example.test'));
-    is($first_low + $first_high, 0, 'the first upstream failure fires no symbol');
+    my ($first_clean, $first_low, $first_high) = both_evals($plugin, status_for('breaker-1@example.test'));
+    is($first_clean + $first_low + $first_high, 0, 'the first upstream failure fires no symbol');
 
-    my ($second_low, $second_high) = both_evals($plugin, status_for('breaker-2@example.test'));
-    is($second_low + $second_high, 0, 'the second upstream failure fires no symbol');
+    my ($second_clean, $second_low, $second_high) = both_evals($plugin, status_for('breaker-2@example.test'));
+    is($second_clean + $second_low + $second_high, 0, 'the second upstream failure fires no symbol');
 
-    my ($third_low, $third_high) = both_evals($plugin, status_for('breaker-3@example.test'));
-    is($third_low + $third_high, 0, 'the refused message fires no symbol');
+    my ($third_clean, $third_low, $third_high) = both_evals($plugin, status_for('breaker-3@example.test'));
+    is($third_clean + $third_low + $third_high, 0, 'the refused message fires no symbol');
     is($client->{'calls'}, 2, 'the open circuit stops further client calls');
 
     my @lines = grep { /message_id=breaker-/ } log_lines($LOG);
@@ -574,11 +650,27 @@ my $LOG = "$DIR/classifier.log";
     my $client = FakeClient->new('result' => FakeResult->new('ok' => 1, 'probability' => undef));
     my ($plugin) = build_plugin('log_path' => $LOG, 'client' => $client);
 
-    my ($low, $high) = both_evals($plugin, status_for('no-probability@example.test'));
-    is($low + $high, 0, 'a result without a probability fires no symbol');
+    my ($clean, $low, $high) = both_evals($plugin, status_for('no-probability@example.test'));
+    is($clean + $low + $high, 0, 'a result without a probability fires no symbol');
 
     my @lines = grep { /message_id=no-probability/ } log_lines($LOG);
     like($lines[0], qr/verdict=fail_open\b/, 'the unusable result is logged as fail_open');
+}
+
+# A failed API result never fires CLEAN even if it carries a low probability field.
+{
+    my $client = FakeClient->new(
+        'result' => FakeResult->new('ok' => 0, 'probability' => 0.02, 'error' => 'unavailable'),
+    );
+    my ($plugin) = build_plugin('log_path' => $LOG, 'client' => $client);
+
+    my ($clean, $low, $high) = both_evals($plugin, status_for('failed-low@example.test'));
+    is($clean + $low + $high, 0, 'a failed API result fires no symbol including CLEAN');
+
+    my @lines = grep { /message_id=failed-low/ } log_lines($LOG);
+    is(scalar @lines, 1, 'the failed low-probability result logged one line');
+    like($lines[0], qr/verdict=fail_open .* error=unavailable\b/, 'the failed result is logged as fail_open');
+    unlike($lines[0], qr/probability=/, 'the failed result line carries no probability');
 }
 
 # A missing message object fails open without a call.
@@ -587,8 +679,8 @@ my $LOG = "$DIR/classifier.log";
     my ($plugin) = build_plugin('log_path' => $LOG, 'client' => $client);
 
     my $pms = FakeStatus->new('message_id' => '<no-message@example.test>');
-    my ($low, $high) = both_evals($plugin, $pms);
-    is($low + $high, 0, 'a missing message object fires no symbol');
+    my ($clean, $low, $high) = both_evals($plugin, $pms);
+    is($clean + $low + $high, 0, 'a missing message object fires no symbol');
     is($client->{'calls'}, 0, 'a missing message object makes no API call');
 
     my @lines = grep { /message_id=no-message/ } log_lines($LOG);
@@ -601,9 +693,9 @@ my $LOG = "$DIR/classifier.log";
     my $client = FakeClient->new('result' => FakeResult->new('probability' => 0.96));
     my ($plugin, undef, $main) = build_plugin('log_path' => $LOG, 'client' => $client, 'lint' => 1);
 
-    my ($low, $high, $error) = both_evals($plugin, status_for('lint-pass@lint_rules'));
+    my ($clean, $low, $high, $error) = both_evals($plugin, status_for('lint-pass@lint_rules'));
     is($error, '', 'a lint pass never raises');
-    is($low + $high, 0, 'a lint pass fires no symbol');
+    is($clean + $low + $high, 0, 'a lint pass fires no symbol');
     is($client->{'calls'}, 0, 'a lint pass makes no API call');
     is(scalar log_lines($LOG), $before, 'a lint pass writes no log line');
     ok($main->{'lint_rules'}, 'the lint flag was set for the case');
@@ -614,8 +706,10 @@ my $LOG = "$DIR/classifier.log";
     my $breaker = FakeBreaker->new('die' => "still fine\n");
     my ($plugin) = build_plugin('log_path' => $LOG, 'breaker' => $breaker);
 
-    my $low  = $plugin->check_pmg_ai_spam_low(status_for());
-    my $high = $plugin->check_pmg_ai_spam_high(status_for());
+    my $clean = $plugin->check_pmg_ai_spam_clean(status_for());
+    my $low   = $plugin->check_pmg_ai_spam_low(status_for());
+    my $high  = $plugin->check_pmg_ai_spam_high(status_for());
+    is($clean, 0, 'the clean eval test returns 0 rather than undef');
     is($low, 0, 'the low eval test returns 0 rather than undef');
     is($high, 0, 'the high eval test returns 0 rather than undef');
 }
@@ -625,13 +719,13 @@ my $LOG = "$DIR/classifier.log";
     my $client = FakeClient->new('result' => FakeResult->new('probability' => 0.96));
     my ($plugin) = build_plugin('log_path' => $LOG, 'client' => $client);
 
-    my $undef_low = eval { $plugin->check_pmg_ai_spam_low(undef) };
+    my $undef_clean = eval { $plugin->check_pmg_ai_spam_clean(undef) };
     is($@, '', 'an absent message status never raises');
-    is($undef_low, 0, 'an absent message status fires no symbol');
+    is($undef_clean, 0, 'an absent message status fires no symbol');
 
-    my $scalar_low = eval { $plugin->check_pmg_ai_spam_low('not-an-object') };
+    my $scalar_clean = eval { $plugin->check_pmg_ai_spam_clean('not-an-object') };
     is($@, '', 'a non-object message status never raises');
-    is($scalar_low, 0, 'a non-object message status fires no symbol');
+    is($scalar_clean, 0, 'a non-object message status fires no symbol');
     is($client->{'calls'}, 0, 'a missing message object makes no API call');
 }
 
@@ -640,14 +734,15 @@ my $LOG = "$DIR/classifier.log";
     my $spam = FakeClient->new('result' => FakeResult->new('probability' => 0.96));
     my ($plugin) = build_plugin('log_path' => $LOG, 'client' => $spam);
 
-    my ($spam_low, $spam_high) = both_evals($plugin, status_for('first@example.test'));
+    my ($spam_clean, $spam_low, $spam_high) = both_evals($plugin, status_for('first@example.test'));
     is($spam_high, 1, 'the first message fires the high symbol');
 
     $plugin->set_client(FakeClient->new('result' => FakeResult->new('probability' => 0.02)));
     $plugin->set_breaker(FakeBreaker->new('result' => FakeResult->new('probability' => 0.02)));
 
-    my ($ham_low, $ham_high) = both_evals($plugin, status_for('second@example.test'));
-    is($ham_low + $ham_high, 0, 'a later message never inherits the earlier symbol');
+    my ($ham_clean, $ham_low, $ham_high) = both_evals($plugin, status_for('second@example.test'));
+    is($ham_clean, 1, 'a later message uses the new clean client result');
+    is($ham_low + $ham_high, 0, 'a later message never inherits the earlier spam symbol');
 }
 
 done_testing();

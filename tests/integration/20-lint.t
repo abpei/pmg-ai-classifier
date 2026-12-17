@@ -50,15 +50,18 @@ my $installed_cf = read_text('/etc/mail/spamassassin/10-pmg-ai-classifier.cf');
 my $shipped_cf   = read_text(repo_root() . '/etc/10-pmg-ai-classifier.cf');
 is($installed_cf, $shipped_cf, 'the installed rules file matches the shipped file');
 
-# The rules file contract: exactly two symbols, the frozen default scores, and no forbidden name.
+# The rules file declares the three classifier symbols with their frozen scores, including the
+# negative clean score that must lint cleanly.
 my %declared;
 $declared{$1} = 1 while $installed_cf =~ /^(?:header|body|rawbody|meta|describe|score)\s+(\S+)/gm;
 is_deeply(
     [ sort keys %declared ],
-    [ 'PMG_AI_SPAM_HIGH', 'PMG_AI_SPAM_LOW' ],
-    'the rules file declares exactly the two frozen symbols',
+    [ 'PMG_AI_SPAM_CLEAN', 'PMG_AI_SPAM_HIGH', 'PMG_AI_SPAM_LOW' ],
+    'the rules file declares exactly the three frozen symbols',
 );
 like($installed_cf, qr/^loadplugin\s+PMG::AIClassifier\s*$/m, 'the rules file loads the plugin');
+like($installed_cf, qr/^header\s+PMG_AI_SPAM_CLEAN\s+eval:check_pmg_ai_spam_clean\(\)\s*$/m, 'the clean header binds the clean eval test');
+like($installed_cf, qr/^score\s+PMG_AI_SPAM_CLEAN\s+-2\.0\s*$/m, 'the clean default score is -2.0');
 like($installed_cf, qr/^score\s+PMG_AI_SPAM_LOW\s+2\.0\s*$/m, 'the low default score is 2.0');
 like($installed_cf, qr/^score\s+PMG_AI_SPAM_HIGH\s+5\.0\s*$/m, 'the high default score is 5.0');
 unlike($installed_cf, qr/PMG_AI_SPAM_(?:MED|HAM|BOOST)\b/, 'the rules file declares no forbidden symbol');
